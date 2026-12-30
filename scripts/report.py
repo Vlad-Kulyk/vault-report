@@ -39,6 +39,17 @@ def links_in(text, base=''):
 READERS = {'cat', 'head', 'tail', 'sed', 'grep', 'rg', 'awk', 'less', 'nl'}
 EXT = re.compile(r'\.(md|pdf|txt|json|ya?ml|py|tsx?|html|csv)$')
 
+# A separator counts only outside quotes and comments; the other branches just step over them.
+SHELL = re.compile(r'''\\.|(?<![^\s;|&])\#[^\n]*|'[^']*'|"(?:\\.|[^"\\])*"|(\n|;|&&|\|\||\|)''', re.S)
+
+def segments(cmd):
+    at = 0
+    for m in SHELL.finditer(cmd):
+        if m[1]:
+            yield cmd[at:m.start()]
+            at = m.end()
+    yield cmd[at:]
+
 def reads_in(cmd, cwd):
     """(vault files, outside files) that a shell command really reads."""
     vault_hits, outside = [], []
@@ -52,7 +63,7 @@ def reads_in(cmd, cwd):
     def expand(token):
         return re.sub(r'\$\{?(\w+)\}?', lambda m: env.get(m[1], m[0]), token)
 
-    for seg in re.split(r'\n|;|&&|\|\||\|(?![^"\']*["\'][^"\']*$)', cmd):
+    for seg in segments(cmd):
         try:
             words = shlex.split(seg, comments=True)
         except ValueError:
@@ -787,8 +798,9 @@ def reason(f):
     own = next((n for n in all_skills if f.startswith(f'.claude/skills/{n}/')), None)
     if own and own not in ran:
         return 'skip', f'Скилл {own} не запускался'
-    # Catalogs and change logs name everything; a link from them is not a reason to read.
-    near = [g for g in files if g not in CATALOGS and g not in dead and not g.endswith('/SKILL.md')
+    # Only notes opened in this session count. Catalogs and change logs name everything,
+    # so a link from them is not a reason to read.
+    near = [g for g in per if g not in CATALOGS and not g.endswith('/SKILL.md')
             and len(refs(g)) <= 15 and not re.search(r'(?i)(index|changelog|log|hot)\.md$', g) and f in refs(g)]
     if near:
         return 'maybe', short(near[0])
@@ -800,7 +812,7 @@ def reason(f):
     return 'skip', 'Читается только по соответствующей теме'
 
 GROUPS = [('miss', 'er', 'Обязательные', 'Требовались по правилам'),
-          ('maybe', 'wa', 'Требуют проверки', 'Могли относиться к задаче'),
+          ('maybe', 'wa', 'Требуют проверки', 'Есть ссылка из открытой заметки'),
           ('orphan', 'pu', 'Без ссылок', 'На файл нет ссылок'),
           ('skip', 'mu', 'Не требовались', 'Оснований для чтения не было')]
 grouped = collections.defaultdict(list)
@@ -971,7 +983,7 @@ page = f'''<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name
 <section data-tab="Связи"><p class="intro">Порядок, в котором открывались файлы, и ссылки между ними.</p>
 <div class="card"><div class="keys"><span><i style="background:var(--ok)"></i>Открыт по ссылке</span><span><i style="background:var(--pu)"></i>Скилл</span><span><i style="background:var(--wa)"></i>Открыт без ссылки</span></div><div class="zb"><button data-z="0.8">− Уменьшить</button><button data-z="1.25">+ Увеличить</button><button data-z="0">Вся схема</button></div><div id="gw">{graph}</div><div class="mu">Номер показывает порядок первого открытия, отображаются первые 60 файлов. Размер точки соответствует примерному числу токенов. Линия означает, что в открытом ранее файле есть ссылка на следующий; сам переход является предположением. Нажмите на точку, чтобы выделить её связи, или на свободное место, чтобы снять выделение.</div></div></section>
 <section data-tab="Неоткрытые"><p class="intro">Файлы, которые не открывались ни в одной сохранённой сессии, по причинам и папкам.</p>
-<div class="card"><h2>Неоткрытые файлы: {len(dead)} из {len(files)}</h2><div class="mu">Учтены сохранённые журналы проекта: {len(logs)}. Причина определяется по ссылкам и разделам ## Load; содержание диалога не анализируется.</div></div>{dead_html}</section>
+<div class="card"><h2>Неоткрытые файлы: {len(dead)} из {len(files)}</h2><div class="mu">Учтены сохранённые журналы проекта: {len(logs)}. Причина определяется по ссылкам и разделам ## Load; содержание диалога не анализируется. Группа «Требуют проверки» берёт ссылки только из заметок, открытых в этой сессии.</div></div>{dead_html}</section>
 </main><script>{js}{CSV_JS}</script></body></html>'''
 
 out = vault / 'materials' / 'reports' / f'session-{sid}.html'
