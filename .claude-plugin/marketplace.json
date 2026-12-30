@@ -1,0 +1,5 @@
+{
+  "name": "vault-report",
+  "owner": { "name": "gimeshli-a" },
+  "plugins": [{ "name": "vault-report", "source": "./" }]
+}

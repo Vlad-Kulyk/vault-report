@@ -1,0 +1,501 @@
+#!/usr/bin/env python3
+"""Build an HTML report of what a Claude Code session read in a vault.
+
+Usage: report.py TRANSCRIPT.jsonl VAULT_DIR [--open]
+Writes VAULT_DIR/materials/reports/session-<id>.html and prints one JSON line.
+"""
+import collections, datetime, fnmatch, html, json, os, re, shlex, subprocess, sys
+from pathlib import Path
+
+transcript, vault = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+SKIP = {'.git', '.obsidian', 'node_modules', '__pycache__', '.venv'}
+files = sorted(p.relative_to(vault).as_posix() for p in vault.rglob('*.md')
+               if not SKIP & set(p.parts) and not p.relative_to(vault).as_posix().startswith('materials/reports/'))
+fileset = set(files)
+by_stem = collections.defaultdict(list)
+by_name = collections.defaultdict(list)
+for f in files:
+    by_stem[Path(f).stem].append(f)
+    by_name[Path(f).name].append(f)
+
+def links_in(text, base=''):
+    """Vault files a note links to: paths (from the root or the note's folder) and [[wikilinks]]."""
+    found = set()
+    for m in re.finditer(r'[\w./&-]+(?: [\w&()./-]+)*?\.md', text):
+        raw = m.group(0)
+        words = raw.split(' ')
+        for i in range(len(words)):
+            tail = ' '.join(words[i:]).lstrip('(')
+            for cand in (os.path.normpath(os.path.join(base, tail)), os.path.normpath(tail)):
+                if cand in fileset:
+                    found.add(cand)
+            if '/' not in tail and len(by_name.get(tail, [])) == 1:
+                found.add(by_name[tail][0])
+    for link in re.findall(r'\[\[([^\]|#]+)', text):
+        found.update(by_stem.get(link.strip().rstrip('\\').split('/')[-1], []))
+    return found
+
+READERS = {'cat', 'head', 'tail', 'sed', 'grep', 'rg', 'awk', 'less', 'nl'}
+EXT = re.compile(r'\.(md|pdf|txt|json|ya?ml|py|tsx?|html|csv)$')
+
+def reads_in(cmd, cwd):
+    """(vault files, outside files) that a shell command really reads."""
+    vault_hits, outside = [], []
+    for repo, path in re.findall(r'repos/([\w.-]+/[\w.-]+)/(?:contents/?|(?=readme))([^\s\'"?|)]*)', cmd):
+        outside.append(f'github.com/{repo}/{path.split("$")[0]}'.rstrip('/'))
+    # Heredoc bodies are data being written, not files being read.
+    cmd = re.sub(r'<<-?\s*([\'"]?)(\w+)\1[^\n]*\n.*?\n\2(?=\n|$)', ' ', cmd, flags=re.S)
+    env, loop = {}, {}
+    cur = cwd or str(vault)
+
+    def expand(token):
+        return re.sub(r'\$\{?(\w+)\}?', lambda m: env.get(m[1], m[0]), token)
+
+    for seg in re.split(r'\n|;|&&|\|\||\|(?![^"\']*["\'][^"\']*$)', cmd):
+        try:
+            words = shlex.split(seg, comments=True)
+        except ValueError:
+            words = seg.split()
+        while words and words[0] in ('do', 'then', 'else', 'time', '{', '(', '!'):
+            words = words[1:]
+        while words and re.match(r'^\w+=', words[0]):
+            name, value = words[0].split('=', 1)
+            env[name] = expand(value).replace('$PWD', cur)
+            words = words[1:]
+        if not words:
+            continue
+        if words[0] == 'cd' and len(words) > 1:
+            cur = os.path.normpath(os.path.join(cur, os.path.expanduser(expand(words[1]))))
+            continue
+        if words[0] == 'for' and len(words) > 3 and words[2] == 'in':
+            loop[words[1]] = words[3:]
+            continue
+        if os.path.basename(words[0]) not in READERS or (words[0] == 'sed' and any(w.startswith('-i') for w in words)):
+            continue
+        args = []
+        for w in words[1:]:
+            var = re.fullmatch(r'\$\{?(\w+)\}?', w)
+            args += loop.get(var[1], [w]) if var else [w]
+        for w in args:
+            w = expand(w)
+            if w.startswith('-') or '$' in w or not EXT.search(w):
+                continue
+            full = os.path.normpath(os.path.join(cur, os.path.expanduser(w)))
+            rel = os.path.relpath(full, vault)
+            if '*' in w or '?' in w:
+                if not rel.startswith('..'):
+                    vault_hits += [f for f in files if fnmatch.fnmatch(f, rel)]
+            elif rel in fileset:
+                vault_hits.append(rel)
+            elif rel.startswith('..') and os.path.basename(full):
+                outside.append(full.replace(str(Path.home()), '~'))
+    return list(dict.fromkeys(vault_hits)), list(dict.fromkeys(outside))
+
+def prompt_text(d):
+    """The words the person typed, or None for tool results and system entries."""
+    if d.get('type') != 'user' or d.get('isMeta') or d.get('isCompactSummary') or d.get('isSidechain'):
+        return None
+    c = (d.get('message') or {}).get('content')
+    if isinstance(c, list):
+        if any(x.get('type') == 'tool_result' for x in c if isinstance(x, dict)):
+            return None
+        c = ' '.join(x.get('text', '') for x in c if isinstance(x, dict) and x.get('type') == 'text')
+    if not isinstance(c, str):
+        return None
+    c = re.sub(r'(?s)<(system-reminder|task-notification|pasted_content|side-sessions-event)[^>]*>.*?</\1[^>]*>', ' ', c)
+    c = re.sub(r'\[Image[^\]]*\]', ' ', c).strip()
+    if not c or c.startswith(('<', 'Base directory for this skill', 'Caveat:', 'This session is being continued')):
+        return None
+    return ' '.join(c.split())
+
+calls, results, usage, times = {}, {}, {}, []
+order = []
+prompts = []
+asked = {}
+cwds = {}
+for line in transcript.open(errors='ignore'):
+    try:
+        d = json.loads(line)
+    except ValueError:
+        continue
+    if d.get('isSidechain'):
+        continue
+    said = prompt_text(d)
+    if said:
+        prompts.append((d.get('timestamp', ''), said))
+    m = d.get('message') or {}
+    if m.get('usage') and m.get('id'):
+        usage[m['id']] = m['usage']
+    if d.get('timestamp'):
+        times.append(d['timestamp'])
+    content = m.get('content')
+    if not isinstance(content, list):
+        continue
+    for c in content:
+        if c.get('type') == 'tool_use' and c['id'] not in calls:
+            calls[c['id']] = (c['name'], c.get('input') or {}, d.get('timestamp', ''))
+            order.append(c['id'])
+            asked[c['id']] = len(prompts) - 1
+            cwds[c['id']] = d.get('cwd') or str(vault)
+        elif c.get('type') == 'tool_result':
+            r = c.get('content')
+            if isinstance(r, list):
+                r = '\n'.join(x.get('text', '') for x in r if isinstance(x, dict) and x.get('type') == 'text')
+            results[c.get('tool_use_id')] = r if isinstance(r, str) else ''
+
+def tok(chars):
+    return round(chars / 3.5)
+
+events, skills = [], []
+foreign = collections.OrderedDict()
+by_prompt = collections.defaultdict(collections.OrderedDict)
+by_prompt_out = collections.Counter()
+for cid in order:
+    name, inp, ts = calls[cid]
+    out = results.get(cid, '')
+    start = len(events)
+    outside = []
+    if name == 'Skill':
+        skills.append(inp.get('skill', ''))
+        events.append((ts, f".claude/skills/{inp.get('skill','')}/SKILL.md", 'Skill', 'запуск скилла', 0))
+    elif name in ('Read', 'Edit', 'Write'):
+        full = str(inp.get('file_path', ''))
+        p = os.path.relpath(full, vault) if full else ''
+        if p in fileset:
+            how = 'строки с %s, %s' % (inp.get('offset'), inp.get('limit') or 'до конца') if inp.get('offset') else 'весь файл'
+            events.append((ts, p, name, how if name == 'Read' else 'правка', tok(len(out)) if name == 'Read' else 0))
+        elif name == 'Read' and p.startswith('..'):
+            outside = [full.replace(str(Path.home()), '~')]
+    elif name == 'WebFetch':
+        outside = [inp.get('url', '')]
+    elif name == 'Bash':
+        hit, outside = reads_in(inp.get('command', ''), cwds.get(cid))
+        for p in hit:
+            events.append((ts, p, 'команда', inp.get('description', ''), tok(len(out) / (len(hit) + len(outside)))))
+    for o in outside:
+        # Temporary and service files are the agent's own scratch, not a source.
+        if o.startswith(('/private/tmp/', '/tmp/', '/var/', '~/.claude/')):
+            continue
+        foreign[o] = foreign.get(o, 0) + 1
+        by_prompt_out[asked[cid]] += 1
+    for e in events[start:]:
+        if e[2] in ('Read', 'команда', 'Skill') and e[1] in fileset:
+            by_prompt[asked[cid]][e[1]] = by_prompt[asked[cid]].get(e[1], 0) + (e[4] or 0)
+
+def local(ts):
+    try:
+        return datetime.datetime.fromisoformat(ts.replace('Z', '+00:00')).astimezone().strftime('%d.%m %H:%M')
+    except ValueError:
+        return ''
+
+reads = [e for e in events if e[2] in ('Read', 'команда', 'Skill')]
+per = collections.OrderedDict()
+for ts, p, how, note, t in reads:
+    if p not in fileset:
+        continue
+    per.setdefault(p, []).append((ts, how, note, t or 0))
+
+# Files the started skills name in "## Load".
+required = {}
+if reads:
+    for f in ('AGENTS.md', 'PROJECT_MAP.md'):
+        if f in fileset:
+            required[f] = 'AGENTS.md'
+for s in dict.fromkeys(skills):
+    sk = f'.claude/skills/{s}/SKILL.md'
+    if sk not in fileset:
+        continue
+    text = (vault / sk).read_text(errors='ignore')
+    block = re.search(r'(?ms)^## Load\b(.*?)(?=^## |\Z)', text)
+    if not block:
+        continue
+    for line in block.group(1).split('\n'):
+        if re.search(r'if (needed|useful|populated)', line, re.I):
+            continue
+        for p in links_in(line, os.path.dirname(sk)):
+            required.setdefault(p, f'## Load скилла {s}')
+# CLAUDE.md pulls these in by itself, so they count as read.
+auto = set()
+if 'CLAUDE.md' in fileset:
+    for ref in re.findall(r'(?m)^@(\S+\.md)', (vault / 'CLAUDE.md').read_text()):
+        auto.add(ref)
+missed = [p for p in required if p not in per and p not in auto]
+
+# Which earlier-read file links to this one.
+seen, came = [], {}
+cache = {}
+def refs(f):
+    if f not in cache:
+        t = (vault / f).read_text(errors='ignore') if (vault / f).exists() else ''
+        found = links_in(t, os.path.dirname(f))
+        # A skill is called by its name, so a mention of the name is a link too.
+        found |= {s for s in files if s.endswith('/SKILL.md') and s.split('/')[-2] in t}
+        cache[f] = found - {f}
+    return cache[f]
+for p in per:
+    src = next((s for s in reversed(seen) if p in refs(s)), None)
+    if not src:
+        src = next((a for a in auto if p in refs(a)), None)
+    came[p] = src
+    seen.append(p)
+
+tot = collections.Counter()
+for u in usage.values():
+    for k in ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'):
+        tot[k] += u.get(k, 0) or 0
+fresh = tot['input_tokens'] + tot['output_tokens'] + tot['cache_creation_input_tokens']
+repeats = {p: v for p, v in per.items() if len(v) > 1}
+file_tok = {p: sum(x[3] for x in v) for p, v in per.items()}
+def k(n):
+    return f'{n/1_000_000:.1f}M' if n >= 1_000_000 else f'{n/1000:.1f}k' if n >= 1000 else str(n)
+def esc(s):
+    return html.escape(str(s))
+def status(p):
+    if p in missed:
+        return 'm'
+    return 'o' if p in per or p in auto else 'n'
+def why(p):
+    if p in required:
+        return required[p]
+    if came.get(p):
+        return 'ссылка из ' + came[p]
+    return 'ссылки из прочитанного не найдено'
+def kind(p):
+    return 'o' if p in required or came.get(p) else 'x'
+
+extra = [p for p in per if kind(p) == 'x']
+top = max(file_tok, key=file_tok.get) if file_tok else None
+summary = []
+summary.append(f'Пропущено: {len(missed)}' + (f' ({", ".join(missed[:3])})' if missed else ''))
+summary.append(f'Без ссылки открыто: {len(extra)}')
+if top:
+    summary.append(f'дороже всего {top}: ~{k(file_tok[top])}')
+if not skills:
+    summary.append('скиллы не запускались, пропуски по ## Load не проверялись')
+
+def folder_of(p):
+    parts = p.split('/')
+    if len(parts) == 1:
+        return 'Корень'
+    if parts[0] in ('system', 'wiki', '.claude'):
+        return '/'.join(parts[:2]) if len(parts) > 2 else parts[0] + ' (файлы)'
+    return parts[0]
+folders = collections.defaultdict(list)
+for f in files:
+    folders[folder_of(f)].append(f)
+def square(p):
+    s = status(p)
+    if s == 'o' and p in per and kind(p) == 'x':
+        s = 'x'
+    return f'<span class="sq {s}" title="{esc(p)}"></span>'
+vault_map = ''.join(
+    f'<div class="row" style="grid-template-columns:170px minmax(0,1fr) 80px"><span>{esc(n)}</span><span>{"".join(map(square, v))}</span>'
+    f'<span>{sum(1 for x in v if x in per or x in auto)} из {len(v)}</span></div>' for n, v in sorted(folders.items()))
+
+# Route graph: files in reading order, ten to a row.
+nodes = list(per)[:60]
+pos = {p: (70 + (i % 5) * 150, 40 + (i // 5) * 90) for i, p in enumerate(nodes)}
+height = 110 + max(0, (len(nodes) - 1) // 5) * 90
+graph = f'<svg viewBox="0 0 740 {height}" role="img" aria-label="Граф маршрута по файлам">'
+for p in nodes:
+    s = came.get(p)
+    if s in pos:
+        graph += f'<line data-a="{nodes.index(s)}" data-b="{nodes.index(p)}" x1="{pos[s][0]}" y1="{pos[s][1]}" x2="{pos[p][0]}" y2="{pos[p][1]}" stroke="var(--no)" stroke-width="1.5"/>'
+for i, p in enumerate(nodes):
+    x, y = pos[p]
+    r = 7 + min(10, file_tok[p] // 800)
+    colour = 'wa' if kind(p) == 'x' else 'pu' if p.endswith('SKILL.md') else 'ok'
+    label = p.split('/')[-2] if p.endswith('SKILL.md') else Path(p).stem
+    graph += f'<g data-i="{i}"><circle cx="{x}" cy="{y}" r="{r}" fill="var(--{colour})"><title>{esc(p)}</title></circle><text x="{x}" y="{y+r+14}">{i+1}. {esc(label[:20])}</text></g>'
+graph += '</svg>'
+
+tags = {'o': ('ok', 'по ссылке'), 'x': ('wa', 'без ссылки'), 'm': ('er', 'пропущен')}
+def tag(s):
+    return f'<span class="tag {tags[s][0]}">{tags[s][1]}</span>'
+details = ''
+for p, v in sorted(per.items(), key=lambda kv: -file_tok[kv[0]]):
+    rows = ''.join(f'<div>{local(ts)} · {esc(how)} · {esc(note)} · ~{k(t)}</div>' for ts, how, note, t in v)
+    details += f'<details class="row" style="display:block"><summary><code>{esc(p)}</code> · {len(v)} раз · ~{k(file_tok[p])} {tag(kind(p))}</summary><div class="mu" style="margin:6px 0 0 16px"><div>Почему: {esc(why(p))}</div>{rows}</div></details>'
+for p in missed:
+    details += f'<div class="row" style="display:block"><code>{esc(p)}</code> {tag("m")} <span class="mu">{esc(required[p])}</span></div>'
+peak = max(file_tok.values(), default=1) or 1
+bars = ''.join(
+    f'<div class="row" style="grid-template-columns:240px minmax(0,1fr) 120px"><span>{esc(Path(p).name)}</span><span><span class="bar" style="width:{max(1, file_tok[p]*100//peak)}%"></span></span><span>{len(per[p])} раз, ~{k(file_tok[p])}</span></div>'
+    for p in sorted(per, key=lambda p: -file_tok[p])[:15])
+
+first_tool = next((e[1] for e in reads), None)
+commits = [calls[c][1].get('command', '') for c in order if calls[c][0] == 'Bash' and re.search(r'\bgit\b[^\n;&|]*\b(commit|push|merge)\b', calls[c][1].get('command', ''))]
+edits = sum(1 for c in order if calls[c][0] in ('Edit', 'Write'))
+checks = [('PROJECT_MAP.md доступен в начале', 'да' if 'PROJECT_MAP.md' in auto or 'PROJECT_MAP.md' in per else 'нет'),
+          ('Правки через Edit/Write (команды не считаются)', str(edits)),
+          ('Команды с commit, push или merge (проверьте, просили ли вы)', str(len(commits)))]
+order_html = ''.join(f'<div class="row" style="grid-template-columns:minmax(0,1fr) 100px"><span>{esc(a)}</span><span>{esc(b)}</span></div>' for a, b in checks)
+
+# "Never opened" across the sessions still on disk.
+everywhere = set(auto)
+logs = list(transcript.parent.glob('*.jsonl'))
+ran = set(skills)
+for log in logs:
+    with log.open(errors='ignore') as fh:
+        for line in fh:
+            if '"tool_use"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            for c in (d.get('message') or {}).get('content') or []:
+                if not isinstance(c, dict) or c.get('type') != 'tool_use':
+                    continue
+                inp = c.get('input') or {}
+                if c.get('name') == 'Read':
+                    everywhere.add(os.path.relpath(str(inp.get('file_path', vault)), vault))
+                elif c.get('name') == 'Skill':
+                    ran.add(inp.get('skill', ''))
+                    everywhere.add(f".claude/skills/{inp.get('skill', '')}/SKILL.md")
+                elif c.get('name') == 'Bash':
+                    everywhere.update(reads_in(inp.get('command', ''), d.get('cwd'))[0])
+dead = [f for f in files if f not in everywhere]
+
+linked = set()
+texts = {f: (vault / f).read_text(errors='ignore') for f in files}
+for f in files:
+    linked |= refs(f)
+linked |= {'CLAUDE.md'}
+orphans = [f for f in dead if f not in linked]
+CATALOGS = {'CLAUDE.md', 'AGENTS.md', 'PROJECT_MAP.md', 'system/standards_map.md', 'wiki/index.md'}
+
+def load_of(skill):
+    sk = f'.claude/skills/{skill}/SKILL.md'
+    if sk not in fileset:
+        return set()
+    block = re.search(r'(?ms)^## Load\b(.*?)(?=^## |\Z)', texts[sk])
+    found = set()
+    for line in (block.group(1).split('\n') if block else []):
+        if not re.search(r'if (needed|useful|populated)', line, re.I):
+            found |= links_in(line, os.path.dirname(sk))
+    return found
+
+all_skills = [f.split('/')[-2] for f in files if f.startswith('.claude/skills/') and f.endswith('/SKILL.md')]
+loads = {n: load_of(n) for n in all_skills}
+short = lambda f: f.split('/')[-2] if f.endswith('/SKILL.md') else f.split('/')[-1]
+
+def reason(f):
+    """(group, why) for a file no saved session opened."""
+    must = [n for n in all_skills if n in ran and f in loads[n]]
+    if must:
+        return 'miss', f'скилл {must[0]} запускался и должен был его загрузить (## Load)'
+    if f not in linked:
+        return 'orphan', 'ни одна заметка на него не ссылается, Claude его не найдёт'
+    own = next((n for n in all_skills if f.startswith(f'.claude/skills/{n}/')), None)
+    if own and own not in ran:
+        return 'skip', f'скилл {own} ни разу не запускался'
+    # Catalogs and change logs name everything; a link from them is not a reason to read.
+    near = [g for g in files if g not in CATALOGS and g not in dead and not g.endswith('/SKILL.md')
+            and len(refs(g)) <= 15 and not re.search(r'(?i)(index|changelog|log|hot)\.md$', g) and f in refs(g)]
+    if near:
+        return 'maybe', f'ссылка есть в {short(near[0])}, эту заметку читали, а дальше не пошли'
+    later = [n for n in all_skills if f in loads[n] and n not in ran]
+    if later:
+        return 'skip', f'нужен скиллу {later[0]}, а он не запускался'
+    if f.startswith('system/prompts/'):
+        return 'skip', 'шаблон запроса, его вставляете вы'
+    return 'skip', 'открывается только по своей теме, явного требования прочитать нет'
+
+GROUPS = [('miss', 'er', 'Пропустил', 'по правилам должен был прочитать'),
+          ('maybe', 'wa', 'Возможно пропустил', 'стоит проверить по теме'),
+          ('orphan', 'pu', 'Не найти', 'проблема волта: нет ссылок'),
+          ('skip', 'mu', 'Не нужно было', 'повода читать не было')]
+grouped = collections.defaultdict(list)
+for f in dead:
+    g, why_text = reason(f)
+    grouped[g].append((f, why_text))
+dead_html = '<div class="cards">' + ''.join(
+    f'<div class="card" style="border-top:3px solid var(--{c})">{t}<div class="big" style="color:var(--{c})">{len(grouped[g])}</div><div class="mu">{hint}</div></div>'
+    for g, c, t, hint in GROUPS) + '</div>'
+for g, c, t, hint in GROUPS:
+    by_why = collections.defaultdict(list)
+    for f, w in grouped[g]:
+        by_why[w].append(f)
+    body = ''.join(
+        f'<div class="row" style="display:block"><div class="mu">{esc(w)} · {len(v)}</div>' + ''.join(f'<span class="chip"><code>{esc(f)}</code></span>' for f in v) + '</div>'
+        for w, v in sorted(by_why.items(), key=lambda kv: -len(kv[1])))
+    is_open = ' open' if g != 'skip' and grouped[g] else ''
+    dead_html += f'<details class="card"{is_open}><summary style="color:var(--{c})"><b>{t}: {len(grouped[g])}</b></summary>{body or "<div class=mu>Нет таких файлов.</div>"}</details>'
+
+# 3: what was opened for each request.
+req_html = ''
+for i, (ts, said) in enumerate(prompts):
+    got = by_prompt.get(i, {})
+    n_out = by_prompt_out.get(i, 0)
+    short = said if len(said) <= 110 else said[:110] + '…'
+    body = ''.join(f'<div><code>{esc(p)}</code> ~{k(t)} {tag(kind(p))}</div>' for p, t in got.items()) or '<div>Файлы волта не открывались.</div>'
+    if n_out:
+        body += f'<div>Сторонних файлов: {n_out}</div>'
+    req_html += f'<details class="row" style="display:block"><summary>{local(ts)} · {esc(short)} <b class="{"ok" if got else "mu"}">· {len(got)} из волта</b></summary><div class="mu" style="margin:6px 0 0 16px">{body}</div></details>'
+foreign_html = ''.join(f'<div class="row" style="grid-template-columns:minmax(0,1fr) 60px"><code>{esc(o)}</code><span>{n} раз</span></div>' for o, n in foreign.items()) or '<div class="mu">Не читались.</div>'
+
+sid = transcript.stem[:8]
+day = local(times[0])[:5] if times else ''
+css = ''':root{color-scheme:dark;--bg:#1c2127;--card:#242a33;--code:#2f3743;--tx:#f0f3f6;--mu:#a9b6c4;--ln:#3a4350;--ok:#2ee67c;--wa:#ff9f1c;--er:#ff4d6a;--ac:#4cb8ff;--pu:#c49bff;--no:#566373;--idle:#3a4451}
+body{margin:0;background:var(--bg);color:var(--tx);font:13px/1.65 "JetBrains Mono",Menlo,monospace}main{max-width:940px;margin:0 auto;padding:24px 16px}
+h1{font-size:21px;margin:0}h2{font-size:13px;margin:0 0 10px;color:var(--mu);text-transform:uppercase;letter-spacing:.06em}.mu{color:var(--mu)}
+.card{background:var(--card);border:1px solid var(--ln);border-radius:12px;padding:16px;margin-top:12px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:12px}.cards .card{margin:0}.big{font-size:22px;font-weight:700}
+.row{display:grid;gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--ln)}.tag{font-weight:700;padding:1px 8px;border-radius:6px;border:1px solid currentColor;white-space:nowrap;font-size:12px}.ok{color:var(--ok)}.wa{color:var(--wa)}.er{color:var(--er)}
+input[type=search]{font:inherit;width:100%;box-sizing:border-box;background:var(--code);color:var(--tx);border:1px solid var(--ln);border-radius:6px;padding:5px 10px;margin-bottom:6px}#gw g{cursor:pointer}#gw .dim{opacity:.12}#gw line.hi{stroke:var(--ac);stroke-width:3}#gw{height:520px;overflow:auto;border:1px solid var(--ln);border-radius:8px;cursor:grab;background:var(--bg)}#gw svg{display:block;margin:auto}.zb{display:flex;gap:8px;margin-bottom:8px}.zb button{font:inherit;background:var(--code);color:var(--tx);border:1px solid var(--ln);border-radius:6px;padding:3px 10px;cursor:pointer}.dead{border:2px solid var(--er)}.dead h2{color:var(--er)}.chip{display:inline-block;margin:0 6px 6px 0}
+.bar{display:block;height:10px;background:var(--ac);border-radius:3px}.sq{display:inline-block;width:13px;height:13px;margin:0 4px 4px 0;border-radius:4px;vertical-align:middle;background:var(--idle)}.sq.o{background:var(--ok)}.sq.x{background:var(--wa)}.sq.m{background:var(--er)}.sq.n{background:var(--idle)}
+header{padding-bottom:4px}[hidden]{display:none!important}
+nav{position:sticky;top:0;z-index:2;display:flex;gap:4px;flex-wrap:wrap;background:var(--bg);border-bottom:1px solid var(--ln);padding:10px 0 0;margin-top:8px}
+nav button{font:inherit;background:none;border:0;border-bottom:3px solid transparent;color:var(--mu);padding:6px 14px;cursor:pointer}nav button.on{color:var(--tx);border-bottom-color:var(--ac);font-weight:700}nav i{font-style:normal;background:var(--code);border-radius:10px;padding:0 7px;margin-left:4px;font-size:11px}
+details.card>summary{font-size:14px}
+.lg{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:2px solid;border-radius:8px;font-weight:700;margin:8px 8px 0 0}.lg .sq{margin:0}svg{width:100%;height:auto}svg text{fill:var(--tx);font:10px Menlo,monospace;text-anchor:middle}summary{cursor:pointer}code{font-size:12px;color:var(--pu);background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}'''
+legend = ''.join(f'<span class="lg" style="color:var(--{c})"><span class="sq {s}"></span>{t}</span>' for s, c, t in
+                 [('o', 'ok', 'открыт по ссылке'), ('x', 'wa', 'открыт без ссылки'), ('m', 'er', 'пропущен'), ('n', 'mu', 'не открывался')])
+cards = ''.join(f'<div class="card">{a}<div class="big">{b}</div></div>' for a, b in [
+    ('Токены новые', k(fresh)), ('Из кэша', k(tot['cache_read_input_tokens'])), ('Файлов открыто', len(per)), ('Повторно', len(repeats)), ('Пропущено', len(missed))])
+nav = ''.join(f'<button data-t="{t}">{t}{n}</button>' for t, n in [('Обзор', ''), ('Запросы', ''), ('Файлы', f' <i>{len(per)}</i>'), ('Граф', ''), ('Не открытые', f' <i>{len(dead)}</i>')])
+js = """const w=document.getElementById('gw'),g=w.querySelector('svg'),v=g.viewBox.baseVal;let z=1;
+const fit=()=>Math.min(w.clientWidth/v.width,w.clientHeight/v.height,1.4);
+const set=n=>{z=Math.max(.25,Math.min(4,n));g.style.width=v.width*z+'px';g.style.height=v.height*z+'px'};
+document.querySelectorAll('[data-z]').forEach(b=>b.onclick=()=>set(+b.dataset.z?z*b.dataset.z:fit()));
+let moved=false;
+w.onpointerdown=e=>{const x=e.clientX,y=e.clientY,l=w.scrollLeft,t=w.scrollTop;moved=false;w.onpointermove=m=>{if(Math.hypot(m.clientX-x,m.clientY-y)<5&&!moved)return;moved=true;w.scrollLeft=l-m.clientX+x;w.scrollTop=t-m.clientY+y};window.onpointerup=()=>w.onpointermove=null};
+const nodes=[...g.querySelectorAll('g[data-i]')],lines=[...g.querySelectorAll('line')];
+g.onclick=e=>{if(moved)return;const n=e.target.closest('g[data-i]'),i=n&&n.dataset.i,near=new Set([i]);
+lines.forEach(l=>{const on=n&&(l.dataset.a===i||l.dataset.b===i);if(on){near.add(l.dataset.a);near.add(l.dataset.b)}l.classList.toggle('hi',!!on);l.classList.toggle('dim',!!n&&!on)});
+nodes.forEach(m=>m.classList.toggle('dim',!!n&&!near.has(m.dataset.i)))};
+const tabs={'Обзор':['Итог','Карта волта','Соблюдение порядка'],'Запросы':['По запросам'],'Файлы':['Файлы волта','Повторные','Сторонние'],'Граф':['Граф маршрута'],'Не открытые':['Не открывались']};
+const main=document.querySelector('main');let cur='Обзор';const parts=[...main.children].filter(e=>!e.matches('header,nav,script'));
+for(const el of parts){const h=el.querySelector(':scope>h2');const name=h?h.textContent:el.textContent.trim().startsWith('Итог')?'Итог':el.classList.contains('cards')&&el.querySelector('h2')===null&&el.textContent.includes('Токены')?'Итог':null;
+if(name){const t=Object.keys(tabs).find(k=>tabs[k].some(p=>name.startsWith(p)));if(t)cur=t}el.dataset.tab=cur}
+const show=t=>{parts.forEach(e=>e.hidden=e.dataset.tab!==t);document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));if(t==='Граф')set(Math.min(1.2,w.clientWidth/v.width))};
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
+document.getElementById('q').oninput=e=>{const q=e.target.value.toLowerCase();document.querySelectorAll('#fl>.row').forEach(r=>r.hidden=!r.querySelector('code').textContent.toLowerCase().includes(q))};
+show('Обзор');"""
+page = f'''<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Отчёт по волту {sid}</title><style>{css}</style></head><body><main>
+<header><h1>Где Claude смотрел по волту</h1><div class="mu">Сессия {sid}, начата {day}. Собран {datetime.datetime.now():%d.%m %H:%M}. Субагенты не учитываются.</div></header>
+<nav>{nav}</nav>
+<div class="card" style="border-color:var(--wa)"><b>Итог.</b> {esc('. '.join(summary))}.</div><div class="cards">{cards}</div>
+<div class="card"><h2>Карта волта</h2>{vault_map}<div>{legend}</div></div>
+<div class="card"><h2>Граф маршрута</h2><div class="zb"><button data-z="0.8">− отдалить</button><button data-z="1.25">+ приблизить</button><button data-z="0">вся схема</button></div><div id="gw">{graph}</div><div class="mu">Числа — порядок первого открытия, показаны первые 60. Размер точки — примерные токены. Линия: в раннем файле есть ссылка на этот, это предположение о переходе. Клик по точке подсвечивает её связи, клик мимо сбрасывает.</div></div>
+<div class="card"><h2>По запросам</h2>{req_html or '<div class="mu">Запросы в логе не найдены.</div>'}</div>
+<div class="card"><h2>Файлы волта подробно</h2><input id="q" type="search" placeholder="поиск по имени файла" aria-label="поиск по имени файла"><div id="fl">{details or '<div class="mu">Файлы волта не читались.</div>'}</div></div>
+<div class="card"><h2>Сторонние файлы (не из волта): {len(foreign)}</h2><div class="mu">Без временных и служебных файлов.</div><details><summary>показать</summary>{foreign_html}</details></div>
+<div class="card"><h2>Повторные чтения и токены</h2>{bars}<div class="mu">Токены по файлам — оценка по объёму вывода. «Новые» и «из кэша» — точные, из лога.</div></div>
+<div class="card"><h2>Соблюдение порядка</h2>{order_html}</div>
+<div class="card"><h2>Не открывались ни разу: {len(dead)} из {len(files)} файлов</h2><div class="mu">По сохранённым логам этого проекта ({len(logs)} шт.). Причина определяется по ссылкам и ## Load, тему разговора отчёт не понимает.</div></div>{dead_html}
+</main><script>{js}</script></body></html>'''
+
+out = vault / 'materials' / 'reports' / f'session-{sid}.html'
+out.parent.mkdir(parents=True, exist_ok=True)
+out.write_text(page)
+
+# A report goes away with its session: drop this script's reports whose log is gone.
+alive = {l.stem[:8] for l in logs}
+for old in out.parent.glob('session-*.html'):
+    m = re.fullmatch(r'session-([0-9a-f]{8})\.html', old.name)
+    if m and m[1] not in alive and '<title>Отчёт по волту ' in old.read_text(errors='ignore')[:600]:
+        old.unlink()
+if '--open' in sys.argv:
+    subprocess.run(['open', str(out)], check=False)
+print(json.dumps({'files': len(per), 'missed': len(missed), 'fresh': k(fresh), 'path': str(out)}))
