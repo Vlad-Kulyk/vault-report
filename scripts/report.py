@@ -721,7 +721,7 @@ input[type=search]{font:inherit;width:100%;box-sizing:border-box;background:var(
 .th{color:var(--mu);font-size:12px}.line{border-top:1px solid var(--ln)}.line>summary{list-style:none;overflow-wrap:anywhere}.line>summary::-webkit-details-marker{display:none}.line>summary:hover{background:var(--code)}.num{text-align:right}.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.inside{padding:2px 0 10px 40px}.said{color:var(--tx);white-space:pre-wrap;margin-bottom:6px}
 .keys{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px}.keys i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px}
 header{padding-bottom:4px}[hidden]{display:none!important}
-nav{position:sticky;top:0;z-index:2;display:flex;gap:4px;flex-wrap:wrap;background:var(--bg);border-bottom:1px solid var(--ln);padding:10px 0 0;margin-top:8px}
+nav{position:sticky;top:0;z-index:2;display:flex;gap:4px;flex-wrap:wrap;background:var(--bg);border-bottom:1px solid var(--ln);padding:8px 0 0;margin-top:8px}.grp{border-left:1px solid var(--ln);padding-left:8px;margin-right:8px}.grp:first-child{border:0;padding:0}.grp small{display:block;padding:0 14px;color:var(--mu);font-size:11px;text-transform:uppercase;letter-spacing:.06em;opacity:.7}.grp div{display:flex;flex-wrap:wrap}
 nav button{font:inherit;background:none;border:0;border-bottom:3px solid transparent;color:var(--mu);padding:6px 14px;cursor:pointer}nav button.on{color:var(--tx);border-bottom-color:var(--ac);font-weight:700}nav i{font-style:normal;background:var(--code);border-radius:10px;padding:0 7px;margin-left:4px;font-size:11px}
 details.card>summary{font-size:14px}
 .lg{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:2px solid;border-radius:8px;font-weight:700;margin:8px 8px 0 0}.lg .sq{margin:0}svg{width:100%;height:auto}svg text{fill:var(--tx);font:10px Menlo,monospace;text-anchor:middle}summary{cursor:pointer}code{font-size:12px;color:var(--pu);background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}'''
@@ -729,7 +729,13 @@ legend = ''.join(f'<span class="lg" style="color:var(--{c})"><span class="sq {s}
                  [('o', 'ok', 'Открыт по ссылке'), ('x', 'wa', 'Открыт без ссылки'), ('m', 'er', 'Обязательный, не прочитан'), ('n', 'mu', 'Не открывался')])
 cards = ''.join(f'<div class="card">{a}<div class="big">{b}</div></div>' for a, b in [
     ('Новые токены', k(fresh)), ('Прочитано из кэша', k(tot['cache_read_input_tokens'] + sub['cache_read_input_tokens'])), ('Открыто файлов', len(per)), ('Открыто повторно', len(repeats)), ('Не прочитано обязательных', len(missed))])
-nav = ''.join(f'<button data-t="{t}">{t}{n}</button>' for t, n in [('Обзор', ''), ('Запросы', ''), ('Инструменты', ''), ('Файлы', f' <i>{len(per)}</i>'), ('Связи', ''), ('Неоткрытые', f' <i>{len(dead)}</i>')])
+TABS = [('Сессия', [('Обзор', ''), ('Запросы', '')]),
+        ('Волт', [('Файлы', len(per)), ('Связи', ''), ('Неоткрытые', len(dead))]),
+        ('Расход и инструменты', [('API-токены', ''), ('Рутины', ''), ('MCP', len(mcp))])]
+nav = ''
+for group, tabs in TABS:
+    buttons = ''.join(f'<button data-t="{t}">{t}{"" if n == "" else f" <i>{n}</i>"}</button>' for t, n in tabs)
+    nav += f'<div class="grp"><small>{group}</small><div>{buttons}</div></div>'
 js = """const w=document.getElementById('gw'),g=w.querySelector('svg'),v=g.viewBox.baseVal;let z=1;
 const fit=()=>Math.min(w.clientWidth/v.width,w.clientHeight/v.height,1.4);
 const set=n=>{z=Math.max(.25,Math.min(4,n));g.style.width=v.width*z+'px';g.style.height=v.height*z+'px'};
@@ -755,8 +761,10 @@ page = f'''<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name
 <div class="duo">{spent}{themes}</div></section>
 <section data-tab="Запросы"><p class="intro">Запросы по порядку и файлы волта, открытые для каждого. Нажмите на строку, чтобы увидеть подробности.</p>
 <div class="card">{req_html or '<div class="mu">Запросы в журнале не найдены.</div>'}</div></section>
-<section data-tab="Инструменты"><p class="intro">API-токены и стоимость, рутины и вызовы MCP за этот чат.</p>
-<div class="duo">{api_html}{price}</div>{routines}{mcp_html}</section>
+<section data-tab="API-токены"><p class="intro">Токены этого чата по видам и стоимость по ценам API.</p>
+{api_html}{price}</section>
+<section data-tab="Рутины"><p class="intro">Что этот чат запланировал и какие рутины сохранены на компьютере.</p>{routines}</section>
+<section data-tab="MCP"><p class="intro">Серверы MCP, которые вызывались в этом чате. Нажмите на строку, чтобы увидеть инструменты.</p>{mcp_html}</section>
 <section data-tab="Файлы"><p class="intro">Открытые файлы волта, начиная с самых затратных. Токены по файлам рассчитаны приблизительно по объёму вывода.</p>
 <div class="card"><input id="q" type="search" placeholder="Поиск по имени файла" aria-label="Поиск по имени файла"><div id="fl">{details or '<div class="mu">Обращений к файлам волта не было.</div>'}</div></div>
 <div class="card"><details><summary>Внешние источники (вне волта): {len(foreign)}</summary><div class="mu">Временные и служебные файлы не показаны.</div>{foreign_html}</details></div></section>

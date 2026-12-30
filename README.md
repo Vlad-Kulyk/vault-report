@@ -60,6 +60,6 @@ The report holds the text of your prompts. Do not commit it if that matters.
 - Token counts per file are estimates from output size.
 - Reads inside Python scripts are not counted.
 - The API price comes from the session log and can be missing or behind the chat. Cloud routines are not shown.
-- The Tools tab (API tokens, price, routines, MCP) counts the current chat only.
+- The API tokens, Routines and MCP tabs count the current chat only.
 - In the topic chart, rules are what loads by itself, `.claude/` and folders named `system` or `*rules*`.
   Everything else counts as knowledge.
