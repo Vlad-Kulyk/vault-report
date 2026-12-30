@@ -158,13 +158,13 @@ for cid in order:
     outside = []
     if name == 'Skill':
         skills.append(inp.get('skill', ''))
-        events.append((ts, f".claude/skills/{inp.get('skill','')}/SKILL.md", 'Skill', 'запуск скилла', 0))
+        events.append((ts, f".claude/skills/{inp.get('skill','')}/SKILL.md", 'Skill', 'Запуск скилла', 0))
     elif name in ('Read', 'Edit', 'Write'):
         full = str(inp.get('file_path', ''))
         p = os.path.relpath(full, vault) if full else ''
         if p in fileset:
-            how = 'строки с %s, %s' % (inp.get('offset'), inp.get('limit') or 'до конца') if inp.get('offset') else 'весь файл'
-            events.append((ts, p, name, how if name == 'Read' else 'правка', tok(len(out)) if name == 'Read' else 0))
+            how = 'Строки с %s, %s' % (inp.get('offset'), inp.get('limit') or 'до конца') if inp.get('offset') else 'Файл целиком'
+            events.append((ts, p, name, how if name == 'Read' else 'Изменение', tok(len(out)) if name == 'Read' else 0))
         elif name == 'Read':
             other_chars += len(out)
             if p.startswith('..'):
@@ -206,7 +206,7 @@ required = {}
 if reads:
     for f in ('AGENTS.md', 'PROJECT_MAP.md'):
         if f in fileset:
-            required[f] = 'AGENTS.md'
+            required[f] = 'Требуется по AGENTS.md'
 for s in dict.fromkeys(skills):
     sk = f'.claude/skills/{s}/SKILL.md'
     if sk not in fileset:
@@ -219,7 +219,7 @@ for s in dict.fromkeys(skills):
         if re.search(r'if (needed|useful|populated)', line, re.I):
             continue
         for p in links_in(line, os.path.dirname(sk)):
-            required.setdefault(p, f'## Load скилла {s}')
+            required.setdefault(p, f'Указан в разделе ## Load скилла {s}')
 # CLAUDE.md pulls these in by itself, so they count as read.
 auto = set()
 if 'CLAUDE.md' in fileset:
@@ -264,25 +264,25 @@ def why(p):
     if p in required:
         return required[p]
     if came.get(p):
-        return 'ссылка из ' + came[p]
-    return 'ссылки из прочитанного не найдено'
+        return 'Ссылка из файла ' + came[p]
+    return 'В прочитанных файлах ссылок на него нет'
 def kind(p):
     return 'o' if p in required or came.get(p) else 'x'
 
 extra = [p for p in per if kind(p) == 'x']
 top = max(file_tok, key=file_tok.get) if file_tok else None
 summary = []
-summary.append(f'Пропущено: {len(missed)}' + (f' ({", ".join(missed[:3])})' if missed else ''))
-summary.append(f'Открыто без ссылки: {len(extra)}')
+summary.append(f'Не прочитано обязательных файлов: {len(missed)}' + (f' ({", ".join(missed[:3])})' if missed else ''))
+summary.append(f'Открыто файлов без ссылок на них: {len(extra)}')
 if top:
-    summary.append(f'больше всего токенов: {top}, ~{k(file_tok[top])}')
+    summary.append(f'Самый затратный файл: {top}, ~{k(file_tok[top])}')
 if not skills:
-    summary.append('скиллы не запускались, пропуски по ## Load не проверялись')
+    summary.append('Скиллы не запускались, обязательные файлы не проверялись')
 
 def folder_of(p):
     parts = p.split('/')
     if len(parts) == 1:
-        return 'Корень'
+        return 'Корневая папка'
     if parts[0] in ('system', 'wiki', '.claude'):
         return '/'.join(parts[:2]) if len(parts) > 2 else parts[0] + ' (файлы)'
     return parts[0]
@@ -291,8 +291,8 @@ for f in files:
     folders[folder_of(f)].append(f)
 # Exact token counts from the log, by kind. The log has no counts per file.
 # Cache reads are some 98% of all tokens, so they stay out of the ring to keep the rest visible.
-PARTS = [('cache_creation_input_tokens', 'var(--ac)', 'Записано в кэш (новый текст)'), ('output_tokens', 'var(--pu)', 'Ответы модели'),
-         ('input_tokens', 'var(--wa)', 'Новый ввод мимо кэша')]
+PARTS = [('cache_creation_input_tokens', 'var(--ac)', 'Записано в кэш'), ('output_tokens', 'var(--pu)', 'Ответы модели'),
+         ('input_tokens', 'var(--wa)', 'Входные данные без кэша')]
 def full(n):
     return f'{n:,}'.replace(',', ' ')
 def percent(n):
@@ -306,7 +306,7 @@ for key, colour, _ in PARTS:
 keys = ''.join(f'<div><span class="sq" style="background:{colour}"></span> {name}: {percent(tot[key])} · {full(tot[key])}</div>' for key, colour, name in PARTS)
 spent = (f'<div class="card"><h2>Расход токенов</h2><div class="pie"><div class="ring" role="img" aria-label="Новые токены по видам" '
          f'style="background:conic-gradient({",".join(stops)})"><b>{k(fresh)}</b></div><div>{keys}</div></div>'
-         f'<div class="mu">Отдельно прочитано из кэша (повторно): {full(tot["cache_read_input_tokens"])}.</div></div>')
+         f'<div class="mu">Дополнительно прочитано из кэша повторно: {full(tot["cache_read_input_tokens"])}.</div></div>')
 
 # Where the new tokens went. Only the total and the answers are exact, the rest comes from text size.
 def size_tok(f):
@@ -323,7 +323,7 @@ used['code'] = tok(other_chars)
 used['answers'] = tot['output_tokens']
 used['rest'] = max(0, fresh - sum(used.values()))
 PARTS = [('rules', 'var(--ac)', 'Правила и карты'), ('notes', '#ff6fae', 'Знания'), ('code', 'var(--ok)', 'Код и тесты'),
-         ('answers', 'var(--pu)', 'Ответы модели'), ('extra', 'var(--wa)', 'Лишнее чтение'), ('rest', 'var(--no)', 'Остальное')]
+         ('answers', 'var(--pu)', 'Ответы модели'), ('extra', 'var(--wa)', 'Файлы без ссылок'), ('rest', 'var(--no)', 'Прочее')]
 base = sum(used.values()) or 1
 exact = {key: used[key] * 100 / base for key, _, _ in PARTS}
 share = {key: int(v) for key, v in exact.items()}
@@ -334,9 +334,9 @@ for key, colour, _ in PARTS:
     stops.append(f'{colour} {at:.2f}% {at + exact[key]:.2f}%')
     at += exact[key]
 keys = ''.join(f'<div><span class="sq" style="background:{colour}"></span> {name} — {share[key]}%</div>' for key, colour, name in PARTS)
-themes = (f'<div class="card"><h2>По темам (оценка)</h2><div class="pie"><div class="ring" role="img" aria-label="Доли новых токенов" '
+themes = (f'<div class="card"><h2>Распределение по темам (оценка)</h2><div class="pie"><div class="ring" role="img" aria-label="Доли новых токенов" '
          f'style="background:conic-gradient({",".join(stops)})"><b>{k(fresh)}</b></div><div>{keys}</div></div>'
-         '<div class="mu">Доли примерные, по объёму текста. Точные числа из лога: всего новых токенов и ответы модели.</div></div>')
+         '<div class="mu">Доли рассчитаны приблизительно по объёму текста. Точные значения: общее число новых токенов и ответы модели.</div></div>')
 
 def square(p):
     s = status(p)
@@ -351,7 +351,7 @@ vault_map = ''.join(
 nodes = list(per)[:60]
 pos = {p: (70 + (i % 5) * 150, 40 + (i // 5) * 90) for i, p in enumerate(nodes)}
 height = 110 + max(0, (len(nodes) - 1) // 5) * 90
-graph = f'<svg viewBox="0 0 740 {height}" role="img" aria-label="Граф маршрута по файлам">'
+graph = f'<svg viewBox="0 0 740 {height}" role="img" aria-label="Связи между файлами">'
 for p in nodes:
     s = came.get(p)
     if s in pos:
@@ -364,26 +364,26 @@ for i, p in enumerate(nodes):
     graph += f'<g data-i="{i}"><circle cx="{x}" cy="{y}" r="{r}" fill="var(--{colour})"><title>{esc(p)}</title></circle><text x="{x}" y="{y+r+14}">{i+1}. {esc(label[:20])}</text></g>'
 graph += '</svg>'
 
-tags = {'o': ('ok', 'по ссылке'), 'x': ('wa', 'без ссылки'), 'm': ('er', 'пропущен')}
+tags = {'o': ('ok', 'По ссылке'), 'x': ('wa', 'Без ссылки'), 'm': ('er', 'Не прочитан')}
 def tag(s):
     return f'<span class="tag {tags[s][0]}">{tags[s][1]}</span>'
 details = ''
 for p, v in sorted(per.items(), key=lambda kv: -file_tok[kv[0]]):
-    rows = ''.join(f'<div>{local(ts)} · {esc(how)} · {esc(note)} · ~{k(t)}</div>' for ts, how, note, t in v)
-    details += f'<details class="row" style="display:block"><summary><code>{esc(p)}</code> · {len(v)} раз · ~{k(file_tok[p])} {tag(kind(p))}</summary><div class="mu" style="margin:6px 0 0 16px"><div>Почему: {esc(why(p))}</div>{rows}</div></details>'
+    rows = ''.join(f'<div>{local(ts)} · { {"Read": "Чтение", "команда": "Команда", "Skill": "Скилл"}.get(how, how) } · {esc(note)} · ~{k(t)}</div>' for ts, how, note, t in v)
+    details += f'<details class="row" style="display:block"><summary><code>{esc(p)}</code> · обращений: {len(v)} · ~{k(file_tok[p])} {tag(kind(p))}</summary><div class="mu" style="margin:6px 0 0 16px"><div>Основание: {esc(why(p))}</div>{rows}</div></details>'
 for p in missed:
     details += f'<div class="row" style="display:block"><code>{esc(p)}</code> {tag("m")} <span class="mu">{esc(required[p])}</span></div>'
 peak = max(file_tok.values(), default=1) or 1
 bars = ''.join(
-    f'<div class="row" style="grid-template-columns:240px minmax(0,1fr) 120px"><span>{esc(Path(p).name)}</span><span><span class="bar" style="width:{max(1, file_tok[p]*100//peak)}%"></span></span><span>{len(per[p])} раз, ~{k(file_tok[p])}</span></div>'
+    f'<div class="row" style="grid-template-columns:240px minmax(0,1fr) 120px"><span>{esc(Path(p).name)}</span><span><span class="bar" style="width:{max(1, file_tok[p]*100//peak)}%"></span></span><span>обращений: {len(per[p])}, ~{k(file_tok[p])}</span></div>'
     for p in sorted(per, key=lambda p: -file_tok[p])[:15])
 
 first_tool = next((e[1] for e in reads), None)
 commits = [calls[c][1].get('command', '') for c in order if calls[c][0] == 'Bash' and re.search(r'\bgit\b[^\n;&|]*\b(commit|push|merge)\b', calls[c][1].get('command', ''))]
 edits = sum(1 for c in order if calls[c][0] in ('Edit', 'Write'))
-checks = [('PROJECT_MAP.md доступен в начале', 'да' if 'PROJECT_MAP.md' in auto or 'PROJECT_MAP.md' in per else 'нет'),
-          ('Правки через Edit/Write (команды не считаются)', str(edits)),
-          ('Команды commit, push, merge', str(len(commits)))]
+checks = [('PROJECT_MAP.md загружен в начале сессии', 'да' if 'PROJECT_MAP.md' in auto or 'PROJECT_MAP.md' in per else 'нет'),
+          ('Изменения файлов (без учёта команд)', str(edits)),
+          ('Команды Git: commit, push, merge', str(len(commits)))]
 order_html = ''.join(f'<div class="row" style="grid-template-columns:minmax(0,1fr) 100px"><span>{esc(a)}</span><span>{esc(b)}</span></div>' for a, b in checks)
 
 # "Never opened" across the sessions still on disk.
@@ -439,28 +439,28 @@ def reason(f):
     """(group, why) for a file no saved session opened."""
     must = [n for n in all_skills if n in ran and f in loads[n]]
     if must:
-        return 'miss', f'скилл {must[0]} запускался и должен был его загрузить (## Load)'
+        return 'miss', f'Скилл {must[0]} запускался, файл указан в его разделе ## Load'
     if f not in linked:
-        return 'orphan', 'ни одна заметка на него не ссылается, Claude его не найдёт'
+        return 'orphan', 'Ссылок из других файлов нет, поэтому файл сложно найти'
     own = next((n for n in all_skills if f.startswith(f'.claude/skills/{n}/')), None)
     if own and own not in ran:
-        return 'skip', f'скилл {own} ни разу не запускался'
+        return 'skip', f'Скилл {own} не запускался'
     # Catalogs and change logs name everything; a link from them is not a reason to read.
     near = [g for g in files if g not in CATALOGS and g not in dead and not g.endswith('/SKILL.md')
             and len(refs(g)) <= 15 and not re.search(r'(?i)(index|changelog|log|hot)\.md$', g) and f in refs(g)]
     if near:
-        return 'maybe', f'ссылка есть в {short(near[0])}, эта заметка открывалась'
+        return 'maybe', f'Ссылка есть в открывавшемся файле {short(near[0])}'
     later = [n for n in all_skills if f in loads[n] and n not in ran]
     if later:
-        return 'skip', f'нужен скиллу {later[0]}, а он не запускался'
+        return 'skip', f'Нужен скиллу {later[0]}, который не запускался'
     if f.startswith('system/prompts/'):
-        return 'skip', 'шаблон запроса для ручной вставки'
-    return 'skip', 'открывается только по своей теме, явного требования прочитать нет'
+        return 'skip', 'Шаблон запроса для ручной вставки'
+    return 'skip', 'Читается только по соответствующей теме'
 
-GROUPS = [('miss', 'er', 'Пропущено', 'по правилам должен был прочитать'),
-          ('maybe', 'wa', 'Возможно, пропущено', 'стоит проверить по теме'),
-          ('orphan', 'pu', 'Нет ссылок', 'на файл нет ссылок'),
-          ('skip', 'mu', 'Не требовались', 'повода читать не было')]
+GROUPS = [('miss', 'er', 'Обязательные', 'Требовались по правилам'),
+          ('maybe', 'wa', 'Требуют проверки', 'Могли относиться к задаче'),
+          ('orphan', 'pu', 'Без ссылок', 'На файл нет ссылок'),
+          ('skip', 'mu', 'Не требовались', 'Оснований для чтения не было')]
 grouped = collections.defaultdict(list)
 for f in dead:
     g, why_text = reason(f)
@@ -476,7 +476,7 @@ for g, c, t, hint in GROUPS:
         f'<div class="row" style="display:block"><div class="mu">{esc(w)} · {len(v)}</div>' + ''.join(f'<span class="chip"><code>{esc(f)}</code></span>' for f in v) + '</div>'
         for w, v in sorted(by_why.items(), key=lambda kv: -len(kv[1])))
     is_open = ' open' if g != 'skip' and grouped[g] else ''
-    dead_html += f'<details class="card"{is_open}><summary style="color:var(--{c})"><b>{t}: {len(grouped[g])}</b></summary>{body or "<div class=mu>Нет таких файлов.</div>"}</details>'
+    dead_html += f'<details class="card"{is_open}><summary style="color:var(--{c})"><b>{t}: {len(grouped[g])}</b></summary>{body or "<div class=mu>Таких файлов нет.</div>"}</details>'
 
 # 3: what was opened for each request.
 req_html = ''
@@ -486,9 +486,9 @@ for i, (ts, said) in enumerate(prompts):
     short = said if len(said) <= 110 else said[:110] + '…'
     body = ''.join(f'<div><code>{esc(p)}</code> ~{k(t)} {tag(kind(p))}</div>' for p, t in got.items()) or '<div>Файлы волта не открывались.</div>'
     if n_out:
-        body += f'<div>Сторонних файлов: {n_out}</div>'
-    req_html += f'<details class="row" style="display:block"><summary>{local(ts)} · {esc(short)} <b class="{"ok" if got else "mu"}">· {len(got)} из волта</b></summary><div class="mu" style="margin:6px 0 0 16px">{body}</div></details>'
-foreign_html = ''.join(f'<div class="row" style="grid-template-columns:minmax(0,1fr) 60px"><code>{esc(o)}</code><span>{n} раз</span></div>' for o, n in foreign.items()) or '<div class="mu">Не читались.</div>'
+        body += f'<div>Внешних источников: {n_out}</div>'
+    req_html += f'<details class="row" style="display:block"><summary>{local(ts)} · {esc(short)} <b class="{"ok" if got else "mu"}">· файлов волта: {len(got)}</b></summary><div class="mu" style="margin:6px 0 0 16px">{body}</div></details>'
+foreign_html = ''.join(f'<div class="row" style="grid-template-columns:minmax(0,1fr) 60px"><code>{esc(o)}</code><span>{n}</span></div>' for o, n in foreign.items()) or '<div class="mu">Внешние источники не использовались.</div>'
 
 sid = transcript.stem[:8]
 day = local(times[0])[:5] if times else ''
@@ -506,10 +506,10 @@ nav button{font:inherit;background:none;border:0;border-bottom:3px solid transpa
 details.card>summary{font-size:14px}
 .lg{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:2px solid;border-radius:8px;font-weight:700;margin:8px 8px 0 0}.lg .sq{margin:0}svg{width:100%;height:auto}svg text{fill:var(--tx);font:10px Menlo,monospace;text-anchor:middle}summary{cursor:pointer}code{font-size:12px;color:var(--pu);background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}'''
 legend = ''.join(f'<span class="lg" style="color:var(--{c})"><span class="sq {s}"></span>{t}</span>' for s, c, t in
-                 [('o', 'ok', 'открыт по ссылке'), ('x', 'wa', 'открыт без ссылки'), ('m', 'er', 'пропущен'), ('n', 'mu', 'не открывался')])
+                 [('o', 'ok', 'Открыт по ссылке'), ('x', 'wa', 'Открыт без ссылки'), ('m', 'er', 'Обязательный, не прочитан'), ('n', 'mu', 'Не открывался')])
 cards = ''.join(f'<div class="card">{a}<div class="big">{b}</div></div>' for a, b in [
-    ('Новые токены', k(fresh)), ('Из кэша', k(tot['cache_read_input_tokens'])), ('Файлов открыто', len(per)), ('Открыто повторно', len(repeats)), ('Пропущено', len(missed))])
-nav = ''.join(f'<button data-t="{t}">{t}{n}</button>' for t, n in [('Обзор', ''), ('Запросы', ''), ('Файлы', f' <i>{len(per)}</i>'), ('Граф', ''), ('Не открытые', f' <i>{len(dead)}</i>')])
+    ('Новые токены', k(fresh)), ('Прочитано из кэша', k(tot['cache_read_input_tokens'])), ('Открыто файлов', len(per)), ('Открыто повторно', len(repeats)), ('Не прочитано обязательных', len(missed))])
+nav = ''.join(f'<button data-t="{t}">{t}{n}</button>' for t, n in [('Обзор', ''), ('Запросы', ''), ('Файлы', f' <i>{len(per)}</i>'), ('Связи', ''), ('Неоткрытые', f' <i>{len(dead)}</i>')])
 js = """const w=document.getElementById('gw'),g=w.querySelector('svg'),v=g.viewBox.baseVal;let z=1;
 const fit=()=>Math.min(w.clientWidth/v.width,w.clientHeight/v.height,1.4);
 const set=n=>{z=Math.max(.25,Math.min(4,n));g.style.width=v.width*z+'px';g.style.height=v.height*z+'px'};
@@ -520,28 +520,28 @@ const nodes=[...g.querySelectorAll('g[data-i]')],lines=[...g.querySelectorAll('l
 g.onclick=e=>{if(moved)return;const n=e.target.closest('g[data-i]'),i=n&&n.dataset.i,near=new Set([i]);
 lines.forEach(l=>{const on=n&&(l.dataset.a===i||l.dataset.b===i);if(on){near.add(l.dataset.a);near.add(l.dataset.b)}l.classList.toggle('hi',!!on);l.classList.toggle('dim',!!n&&!on)});
 nodes.forEach(m=>m.classList.toggle('dim',!!n&&!near.has(m.dataset.i)))};
-const tabs={'Обзор':['Итог','Карта волта','Расход токенов','По темам','Проверки'],'Запросы':['По запросам'],'Файлы':['Файлы волта','Повторные','Сторонние'],'Граф':['Граф маршрута'],'Не открытые':['Не открывались']};
+const tabs={'Обзор':['Итог','Карта волта','Расход токенов','Распределение по темам','Проверки'],'Запросы':['Файлы по запросам'],'Файлы':['Обращения к файлам','Самые затратные','Внешние источники'],'Связи':['Связи между файлами'],'Неоткрытые':['Неоткрытые файлы']};
 const main=document.querySelector('main');let cur='Обзор';const parts=[...main.children].filter(e=>!e.matches('header,nav,script'));
 for(const el of parts){const h=el.querySelector(':scope>h2');const name=h?h.textContent:el.textContent.trim().startsWith('Итог')?'Итог':el.classList.contains('cards')&&el.querySelector('h2')===null&&el.textContent.includes('Новые токены')?'Итог':null;
 if(name){const t=Object.keys(tabs).find(k=>tabs[k].some(p=>name.startsWith(p)));if(t)cur=t}el.dataset.tab=cur}
-const show=t=>{parts.forEach(e=>e.hidden=e.dataset.tab!==t);document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));if(t==='Граф')set(Math.min(1.2,w.clientWidth/v.width))};
+const show=t=>{parts.forEach(e=>e.hidden=e.dataset.tab!==t);document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));if(t==='Связи')set(Math.min(1.2,w.clientWidth/v.width))};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
 document.getElementById('q').oninput=e=>{const q=e.target.value.toLowerCase();document.querySelectorAll('#fl>.row').forEach(r=>r.hidden=!r.querySelector('code').textContent.toLowerCase().includes(q))};
 show('Обзор');"""
 page = f'''<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Отчёт по волту {sid}</title><style>{css}</style></head><body><main>
-<header><h1>Отчёт по волту</h1><div class="mu">Сессия {sid}, начата {day}. Собран {datetime.datetime.now():%d.%m %H:%M}. Субагенты не учитываются.</div></header>
+<header><h1>Отчёт по волту</h1><div class="mu">Сессия {sid} от {day}. Сформирован {datetime.datetime.now():%d.%m %H:%M}. Действия субагентов не учитываются.</div></header>
 <nav>{nav}</nav>
 <div class="card" style="border-color:var(--wa)"><b>Итог.</b> {esc('. '.join(summary))}.</div><div class="cards">{cards}</div>
 <div class="card"><h2>Карта волта</h2>{vault_map}<div>{legend}</div></div>
 {spent}
 {themes}
-<div class="card"><h2>Граф маршрута</h2><div class="zb"><button data-z="0.8">− отдалить</button><button data-z="1.25">+ приблизить</button><button data-z="0">вся схема</button></div><div id="gw">{graph}</div><div class="mu">Числа — порядок первого открытия, показаны первые 60. Размер точки — примерные токены. Линия: в раннем файле есть ссылка на этот, это предположение о переходе. Нажмите на точку, чтобы увидеть её связи; нажмите мимо, чтобы сбросить.</div></div>
-<div class="card"><h2>По запросам</h2>{req_html or '<div class="mu">Запросы в логе не найдены.</div>'}</div>
-<div class="card"><h2>Файлы волта подробно</h2><input id="q" type="search" placeholder="поиск по имени файла" aria-label="поиск по имени файла"><div id="fl">{details or '<div class="mu">Файлы волта не читались.</div>'}</div></div>
-<div class="card"><h2>Сторонние файлы (не из волта): {len(foreign)}</h2><div class="mu">Без временных и служебных файлов.</div><details><summary>показать</summary>{foreign_html}</details></div>
-<div class="card"><h2>Повторные чтения и токены</h2>{bars}<div class="mu">Токены по файлам — оценка по объёму вывода. «Новые» и «из кэша» — точные, из лога.</div></div>
+<div class="card"><h2>Связи между файлами</h2><div class="zb"><button data-z="0.8">− Уменьшить</button><button data-z="1.25">+ Увеличить</button><button data-z="0">Вся схема</button></div><div id="gw">{graph}</div><div class="mu">Номер показывает порядок первого открытия, отображаются первые 60 файлов. Размер точки соответствует примерному числу токенов. Линия означает, что в открытом ранее файле есть ссылка на следующий; сам переход является предположением. Нажмите на точку, чтобы выделить её связи, или на свободное место, чтобы снять выделение.</div></div>
+<div class="card"><h2>Файлы по запросам</h2>{req_html or '<div class="mu">Запросы в журнале не найдены.</div>'}</div>
+<div class="card"><h2>Обращения к файлам волта</h2><input id="q" type="search" placeholder="Поиск по имени файла" aria-label="Поиск по имени файла"><div id="fl">{details or '<div class="mu">Обращений к файлам волта не было.</div>'}</div></div>
+<div class="card"><h2>Внешние источники (вне волта): {len(foreign)}</h2><div class="mu">Временные и служебные файлы не показаны.</div><details><summary>Показать список</summary>{foreign_html}</details></div>
+<div class="card"><h2>Самые затратные файлы</h2>{bars}<div class="mu">Токены по файлам рассчитаны приблизительно по объёму вывода. Общие значения новых и кэшированных токенов точные, из журнала сессии.</div></div>
 <div class="card"><h2>Проверки</h2>{order_html}</div>
-<div class="card"><h2>Не открывались ни разу: {len(dead)} из {len(files)} файлов</h2><div class="mu">По сохранённым логам этого проекта ({len(logs)} шт.). Причина определяется по ссылкам и ## Load, тему разговора отчёт не понимает.</div></div>{dead_html}
+<div class="card"><h2>Неоткрытые файлы: {len(dead)} из {len(files)}</h2><div class="mu">Учтены сохранённые журналы проекта: {len(logs)}. Причина определяется по ссылкам и разделам ## Load; содержание диалога не анализируется.</div></div>{dead_html}
 </main><script>{js}</script></body></html>'''
 
 out = vault / 'materials' / 'reports' / f'session-{sid}.html'
