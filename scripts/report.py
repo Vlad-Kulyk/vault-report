@@ -680,9 +680,9 @@ page = f'''<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name
 <nav>{nav}</nav>
 <section data-tab="Обзор"><p class="intro">Главные итоги сессии: что прочитано, что пропущено и сколько израсходовано токенов.</p>
 <div class="card" style="border-color:var(--wa)"><b>Итог.</b> {esc('. '.join(summary))}.</div><div class="cards">{cards}</div>
+<div class="card"><h2>Карта волта</h2>{vault_map}<div>{legend}</div></div>
 <div class="card"><h2>Проверки</h2>{order_html}</div>
-<div class="duo">{spent}{themes}</div>
-<div class="card"><h2>Карта волта</h2>{vault_map}<div>{legend}</div></div></section>
+<div class="duo">{spent}{themes}</div></section>
 <section data-tab="Запросы"><p class="intro">Запросы по порядку и файлы волта, открытые для каждого. Нажмите на строку, чтобы увидеть подробности.</p>
 <div class="card">{req_html or '<div class="mu">Запросы в журнале не найдены.</div>'}</div></section>
 <section data-tab="Файлы"><p class="intro">Открытые файлы волта, начиная с самых затратных. Токены по файлам рассчитаны приблизительно по объёму вывода.</p>
