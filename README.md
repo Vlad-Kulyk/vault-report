@@ -4,7 +4,8 @@ A Claude Code mod for a Markdown knowledge vault. It adds a **Vault report** but
 5-hour and weekly usage limits beside it. The button opens an HTML report of which vault files Claude read in
 the session.
 
-The report is built by a local Python script from the session log. It calls no model and sends nothing anywhere.
+The report is built by a local Python script from the session log. It calls no model. It uses the network only if
+you add an Admin API key (see below).
 The report text is in Russian.
 
 ## How it looks
@@ -63,3 +64,25 @@ The report holds the text of your prompts. Do not commit it if that matters.
 - The API tokens, Routines and MCP tabs count the current chat only.
 - In the topic chart, rules are what loads by itself, `.claude/` and folders named `system` or `*rules*`.
   Everything else counts as knowledge.
+
+## Organization API spend (optional)
+
+The API tokens tab can show your Claude Console organization: cost for 30 days by token type, model and day, tokens by
+model, and rate limits. It needs an [Admin API key](https://platform.claude.com/docs/en/manage-claude/admin-api-keys)
+(`sk-ant-admin…`). A personal Claude subscription such as Pro does not give one.
+
+```bash
+mkdir -p ~/.config/vault-report && touch ~/.config/vault-report/admin-key && chmod 600 ~/.config/vault-report/admin-key && open -e ~/.config/vault-report/admin-key
+```
+
+Run it, paste the key on one line and save. The script sends the key to `api.anthropic.com` only and never writes it to the
+report. Answers are cached for ten minutes in the same folder.
+
+An Admin API key can manage the whole organization, so do not share it. A report built with it shows your organization's
+spend: check before you send the file to someone. Remove the file `admin-key` to turn this off.
+
+### Without a key
+
+On the same tab you can load the CSV from the Console **Cost** page (`claude_api_cost_….csv`): choose it or drop it on
+the card. The page reads it in your browser, sends it nowhere and keeps only the sums, so they stay after the report is
+rebuilt. Key ids from the file are not shown.

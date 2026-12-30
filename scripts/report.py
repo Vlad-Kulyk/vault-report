@@ -4,7 +4,8 @@
 Usage: report.py TRANSCRIPT.jsonl VAULT_DIR [--open]
 Writes VAULT_DIR/materials/reports/session-<id>.html and prints one JSON line.
 """
-import collections, datetime, fnmatch, html, json, os, re, shlex, subprocess, sys
+import collections, datetime, fnmatch, hashlib, html, json, os, re, shlex, subprocess, sys, time
+import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 transcript, vault = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
@@ -500,9 +501,19 @@ def money(x):
     return f'${x:,.2f}'.replace(',', ' ')
 def row(a, b):
     return f'<div class="row" style="grid-template-columns:minmax(0,1fr) 100px"><span>{esc(a)}</span><span>{esc(b)}</span></div>'
+def split_rows(pairs, show):
+    # label, amount and its share of the whole list
+    whole = sum(v for _, v in pairs) or 1
+    out = ''
+    for name, v in pairs:
+        share = v * 100 / whole
+        text = '<1%' if 0 < share < 1 else f'{share:.0f}%'
+        out += (f'<div class="row" style="grid-template-columns:minmax(0,1fr) 110px 48px"><span>{esc(name)}</span>'
+                f'<span class="num">{show(v)}</span><span class="num mu">{text}</span></div>')
+    return out
 if cost:
     body = row('Всего', money(cost.get('totalCostUSD') or 0))
-    body += ''.join(row(m, money(u.get('costUSD') or 0)) for m, u in (cost.get('modelUsage') or {}).items())
+    body += split_rows([(m, u.get('costUSD') or 0) for m, u in (cost.get('modelUsage') or {}).items()], money)
     body += '<div class="mu">Расчёт по ценам API из лога чата. При подписке эта сумма отдельно не списывается. Может отставать от чата.</div>'
 else:
     body = '<div class="mu">В логе этого чата стоимости пока нет.</div>'
@@ -549,7 +560,120 @@ used_tok = collections.Counter()
 for u in list(usage.values()) + list(sub_usage.values()):
     for key, _ in kinds:
         used_tok[key] += u.get(key, 0) or 0
-api_html = f'<div class="card"><h2>API-токены</h2>{"".join(row(name, f"{used_tok[key]:,}".replace(",", " ")) for key, name in kinds)}</div>'
+api_html = f'<div class="card"><h2>Токены этого чата</h2>{split_rows([(name, used_tok[key]) for key, name in kinds], lambda v: f"{v:,}".replace(",", " "))}</div>'
+# Organization spend from the Claude API. It runs only when the reader has put their own Admin API key
+# in this file. The key goes to api.anthropic.com and nowhere else, and it is never written to the report.
+KEY_FILE = Path.home() / '.config' / 'vault-report' / 'admin-key'
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None  # a redirect would carry the key to another address
+
+def api_pages(key, path, params):
+    out, page = [], None
+    for _ in range(10):
+        query = urllib.parse.urlencode(params + ([('page', page)] if page else []))
+        request = urllib.request.Request(f'https://api.anthropic.com/v1/organizations/{path}?{query}',
+                                         headers={'x-api-key': key, 'anthropic-version': '2026-10-21'})
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=8) as response:
+            body = json.load(response)
+        out += body.get('data') or []
+        page = body.get('next_page')
+        if not page:
+            break
+    return out
+
+def org_data(key):
+    # The report is rebuilt after every reply, so keep the answers for ten minutes.
+    cache = KEY_FILE.with_name('cache.json')
+    mark = hashlib.sha256(key.encode()).hexdigest()[:16]
+    try:
+        old = json.loads(cache.read_text())
+        if old['mark'] == mark and time.time() - old['at'] < 600:
+            return old
+    except (OSError, ValueError, KeyError):
+        pass
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=29)).strftime('%Y-%m-%dT00:00:00Z')
+    data = {'mark': mark, 'at': time.time(), 'errors': []}
+    for name, path, params in [
+            ('cost', 'cost_report', [('starting_at', since), ('group_by[]', 'description'), ('limit', 31)]),
+            ('usage', 'usage_report/messages', [('starting_at', since), ('bucket_width', '1d'), ('group_by[]', 'model'), ('limit', 31)]),
+            ('limits', 'rate_limits', [])]:
+        try:
+            data[name] = api_pages(key, path, params)
+        except urllib.error.HTTPError as e:
+            data['errors'].append(f'{path}: ошибка {e.code}')
+        except (OSError, ValueError) as e:
+            data['errors'].append(f'{path}: нет ответа ({type(e).__name__})')
+    if not data['errors']:
+        try:
+            cache.touch(mode=0o600)
+            cache.write_text(json.dumps(data))
+        except OSError:
+            pass
+    return data
+
+def table(title, rows, note=''):
+    body = ''.join(row(a, b) for a, b in rows) or '<div class="mu">Данных нет.</div>'
+    note = f'<div class="mu">{note}</div>' if note else ''
+    return f'<div class="card"><h2>{title}</h2>{body}{note}</div>'
+
+def org_blocks():
+    try:
+        key = KEY_FILE.read_text().strip()
+    except OSError:
+        key = ''
+    if not key:
+        return ('<div class="card"><h2>Расход организации по API</h2><div class="mu">Не подключён. Если у вас есть Admin API key '
+                '(sk-ant-admin…) организации Claude Console, выполните команду в терминале. Она создаст файл и откроет его:</div>'
+                '<pre><code>mkdir -p ~/.config/vault-report &amp;&amp; touch ~/.config/vault-report/admin-key &amp;&amp; '
+                'chmod 600 ~/.config/vault-report/admin-key &amp;&amp; open -e ~/.config/vault-report/admin-key</code></pre>'
+                '<div class="mu">Вставьте ключ одной строкой и сохраните. Этот ключ управляет всей организацией: не присылайте его '
+                'в чат и никому не передавайте. Без ключа можно загрузить файл расходов ниже.</div></div>')
+    if not re.fullmatch(r'sk-ant-admin[\w-]+', key):
+        return ('<div class="card"><h2>Расход организации по API</h2><div class="mu">В файле admin-key не Admin API key: '
+                'он начинается с sk-ant-admin. Обычный ключ расходы не читает, поэтому никуда не отправлен.</div></div>')
+    data = org_data(key)
+    days, kinds_, models = collections.Counter(), collections.Counter(), collections.Counter()
+    names = {'uncached_input_tokens': 'Входные без кэша', 'output_tokens': 'Ответы модели', 'cache_read_input_tokens': 'Чтение из кэша',
+             'cache_creation.ephemeral_5m_input_tokens': 'Запись в кэш, 5 минут',
+             'cache_creation.ephemeral_1h_input_tokens': 'Запись в кэш, 1 час'}
+    other = {'web_search': 'Поиск в интернете', 'code_execution': 'Выполнение кода', 'session_usage': 'Время сессий'}
+    for bucket in data.get('cost') or []:
+        for r in bucket.get('results') or []:
+            usd = float(r.get('amount') or 0) / 100  # the API answers in cents
+            days[bucket.get('starting_at', '')[:10]] += usd
+            kinds_[names.get(r.get('token_type')) or other.get(r.get('cost_type')) or 'Прочее'] += usd
+            models[r.get('model') or 'Без модели'] += usd
+    tokens = collections.defaultdict(collections.Counter)
+    for bucket in data.get('usage') or []:
+        for r in bucket.get('results') or []:
+            made = r.get('cache_creation') or {}
+            t = tokens[r.get('model') or 'Без модели']
+            t['in'] += r.get('uncached_input_tokens') or 0
+            t['out'] += r.get('output_tokens') or 0
+            t['write'] += sum(made.get(x) or 0 for x in ('ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens'))
+            t['read'] += r.get('cache_read_input_tokens') or 0
+    out = ''
+    if data['errors']:
+        out += table('Расход организации по API', [], esc('. '.join(data['errors'])) + '. 401 или 403 значит, что ключ не подошёл.')
+    if 'cost' in data:
+        out += (f'<div class="card"><h2>Расход организации за 30 дней</h2>{row("Всего", money(sum(days.values())))}'
+                f'{split_rows([(a, v) for a, v in kinds_.most_common() if v], money)}<div class="mu">Из Claude API. Текущий день может быть неполным.</div></div>')
+        out += f'<div class="card"><h2>По моделям</h2>{split_rows([(a, v) for a, v in models.most_common() if v], money)}</div>'
+        out += f'<div class="card"><h2>По дням</h2>{split_rows([(d, v) for d, v in sorted(days.items(), reverse=True) if v], money)}</div>'
+    for model, t in sorted(tokens.items()):
+        parts = [('Входные без кэша', t['in']), ('Ответы модели', t['out']), ('Запись в кэш', t['write']), ('Чтение из кэша', t['read'])]
+        out += f'<div class="card"><h2>Токены: {esc(model)}</h2>{split_rows(parts, full)}<div class="mu">За 30 дней.</div></div>'
+    kind_names = {'requests_per_minute': 'запросов в минуту', 'input_tokens_per_minute': 'входных токенов в минуту',
+                  'output_tokens_per_minute': 'выходных токенов в минуту'}
+    limits = [(f"{(e.get('group') or {}).get('display_name')}: {kind_names.get(x.get('type'), x.get('type'))}", full(x.get('value') or 0))
+              for e in data.get('limits') or [] if (e.get('group') or {}).get('type') == 'model_group' for x in e.get('limits') or []]
+    if 'limits' in data:
+        out += table('Лимиты', limits)
+    return out
+
+org_html = org_blocks()
 order_html = ''.join(f'<div class="row" style="grid-template-columns:minmax(0,1fr) 100px"><span>{esc(a)}</span><span>{esc(b)}</span></div>' for a, b in checks)
 
 # "Never opened" across the sessions still on disk.
@@ -716,7 +840,7 @@ input[type=search]{font:inherit;width:100%;box-sizing:border-box;background:var(
 .bar{display:block;height:10px;background:var(--ac);border-radius:3px}.sq{display:inline-block;width:13px;height:13px;margin:0 4px 4px 0;border-radius:4px;vertical-align:middle;background:var(--idle)}.sq.o{background:var(--ok)}.sq.x{background:var(--wa)}.sq.m{background:var(--er)}.sq.n{background:var(--idle)}
 .pie{display:flex;gap:32px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.ring{width:160px;height:160px;border-radius:50%;display:grid;place-items:center;position:relative}.ring::before{content:"";position:absolute;inset:24px;border-radius:50%;background:var(--card)}.ring b{position:relative;font-size:20px}
 .dir{border-top:1px solid var(--ln);padding:6px 0}.dir>summary{font-weight:700}.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;padding:3px 0 3px 18px;overflow-wrap:anywhere}
-.t-mcp{display:grid;grid-template-columns:minmax(0,1fr) 80px 130px;gap:10px;padding:7px 0}.clip{max-height:4.6em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 55%,transparent)}.more{background:none;border:0;padding:0;margin:0 0 10px;color:var(--ac);font:inherit;cursor:pointer}.got{display:grid;grid-template-columns:minmax(0,1fr) 64px 130px;gap:10px;align-items:center;padding:5px 0;border-top:1px solid var(--ln)}.got code{justify-self:start;overflow-wrap:anywhere}.intro{color:var(--mu);margin:14px 0 0}.duo{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px;margin-top:12px}.duo .card{margin:0}.duo .pie{flex-direction:column;align-items:flex-start;gap:14px}.duo .ring{align-self:center}
+.t-mcp{display:grid;grid-template-columns:minmax(0,1fr) 80px 130px;gap:10px;padding:7px 0}pre{overflow-x:auto;white-space:pre-wrap;word-break:break-all;user-select:all}.clip{max-height:4.6em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 55%,transparent)}.more{background:none;border:0;padding:0;margin:0 0 10px;color:var(--ac);font:inherit;cursor:pointer}.got{display:grid;grid-template-columns:minmax(0,1fr) 64px 130px;gap:10px;align-items:center;padding:5px 0;border-top:1px solid var(--ln)}.got code{justify-self:start;overflow-wrap:anywhere}.intro{color:var(--mu);margin:14px 0 0}.duo{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px;margin-top:12px}.duo .card{margin:0}.duo .pie{flex-direction:column;align-items:flex-start;gap:14px}.duo .ring{align-self:center}
 .t-files,.t-req{display:grid;gap:10px;align-items:center;padding:7px 0}.t-files{grid-template-columns:minmax(0,1.3fr) minmax(0,1.5fr) 80px 64px 104px}.t-req{grid-template-columns:30px 96px minmax(0,1fr) 60px}
 .th{color:var(--mu);font-size:12px}.line{border-top:1px solid var(--ln)}.line>summary{list-style:none;overflow-wrap:anywhere}.line>summary::-webkit-details-marker{display:none}.line>summary:hover{background:var(--code)}.num{text-align:right}.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.inside{padding:2px 0 10px 40px}.said{color:var(--tx);white-space:pre-wrap;margin-bottom:6px}
 .keys{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px}.keys i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px}
@@ -736,6 +860,49 @@ nav = ''
 for group, tabs in TABS:
     buttons = ''.join(f'<button data-t="{t}">{t}{"" if n == "" else f" <i>{n}</i>"}</button>' for t, n in tabs)
     nav += f'<div class="grp"><small>{group}</small><div>{buttons}</div></div>'
+CSV_JS = r"""
+;(()=>{  // own scope: the page script has names like show
+const SAVE='vault-report-cost-csv',out=document.getElementById('csvout'),drop=document.getElementById('csvx');
+const NAMES={input_no_cache:'Входные без кэша',output:'Ответы модели',input_cache_read:'Чтение из кэша',input_cache_write_5m:'Запись в кэш, 5 минут',
+ input_cache_write_1h:'Запись в кэш, 1 час',web_search:'Поиск в интернете',code_execution:'Выполнение кода',session_runtime:'Время сессий'};
+function rows(text){const all=[];let row=[],cell='',q=false;
+ for(let i=0;i<text.length;i++){const c=text[i];
+  if(q){if(c==='"'){if(text[i+1]==='"'){cell+='"';i++}else q=false}else cell+=c}
+  else if(c==='"')q=true;else if(c===','){row.push(cell);cell=''}
+  else if(c==='\n'){row.push(cell.replace(/\r$/,''));all.push(row);row=[];cell=''}else cell+=c}
+ if(cell||row.length){row.push(cell);all.push(row)}return all}
+// Only sums are kept: key ids from the file are never shown or stored.
+function sum(text){const [head,...body]=rows(text.replace(/^\ufeff/,''));const at=n=>(head||[]).indexOf(n);
+ if(at('cost_usd')<0||at('usage_date_utc')<0)return null;
+ const d={total:0,types:{},models:{},days:{},spaces:{},keys:{}};
+ const add=(o,k,v)=>o[k]=(o[k]||0)+v;
+ for(const r of body){const v=parseFloat(r[at('cost_usd')]);if(!isFinite(v))continue;const get=n=>at(n)<0?'':r[at(n)];
+  const day=get('usage_date_utc'),type=NAMES[get('token_type')]||NAMES[get('cost_type')]||'Прочее';
+  d.total+=v;add(d.days,day,v);add(d.types,type,v);add(d.spaces,get('workspace')||'—',v);add(d.keys,get('api_key')||'—',v);
+  add(d.models,get('model')&&get('model')!=='--'?get('model'):'Без модели',v)}
+ return d}
+const money=v=>v>0&&v<0.005?'<$0.01':'$'+v.toFixed(2);
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
+function line(a,b,c){const r=el('div','row');r.style.gridTemplateColumns='minmax(0,1fr) 110px 48px';r.append(el('span','',a),el('span','num',b),el('span','num mu',c));return r}
+function block(title,obj,total,byName){const list=Object.entries(obj).filter(([,v])=>v>0).sort(byName?(a,b)=>b[0].localeCompare(a[0]):(a,b)=>b[1]-a[1]);
+ if(!list.length)return;out.append(el('h2','',title));
+ for(const [name,v] of list){const s=v*100/(total||1);out.append(line(name,money(v),s<1?'<1%':Math.round(s)+'%'))}}
+function show(d){out.textContent='';drop.hidden=!d;if(!d)return;
+ const days=Object.keys(d.days).sort();
+ out.append(el('div','mu','Файл: '+d.file+'. Даты: '+(days[0]||'—')+' — '+(days[days.length-1]||'—')+' (UTC).'),line('Всего',money(d.total),''));
+ block('По видам',d.types,d.total);block('По моделям',d.models,d.total);block('По дням',d.days,d.total,true);
+ block('По workspace',d.spaces,d.total);block('По ключам',d.keys,d.total)}
+async function take(file){if(!file)return;const d=sum(await file.text());
+ if(!d){out.textContent='Это не файл расходов из Console: нет колонок usage_date_utc и cost_usd.';return}
+ d.file=file.name;try{localStorage.setItem(SAVE,JSON.stringify(d))}catch(e){}show(d)}
+document.getElementById('csv').onchange=e=>take(e.target.files[0]);
+const zone=document.getElementById('drop');
+zone.ondragover=e=>e.preventDefault();zone.ondrop=e=>{e.preventDefault();take(e.dataTransfer.files[0])};
+drop.onclick=()=>{try{localStorage.removeItem(SAVE)}catch(e){}document.getElementById('csv').value='';show(null)};
+try{show(JSON.parse(localStorage.getItem(SAVE)))}catch(e){}
+})();
+"""
+
 js = """const w=document.getElementById('gw'),g=w.querySelector('svg'),v=g.viewBox.baseVal;let z=1;
 const fit=()=>Math.min(w.clientWidth/v.width,w.clientHeight/v.height,1.4);
 const set=n=>{z=Math.max(.25,Math.min(4,n));g.style.width=v.width*z+'px';g.style.height=v.height*z+'px'};
@@ -761,7 +928,10 @@ page = f'''<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name
 <div class="duo">{spent}{themes}</div></section>
 <section data-tab="Запросы"><p class="intro">Запросы по порядку и файлы волта, открытые для каждого. Нажмите на строку, чтобы увидеть подробности.</p>
 <div class="card">{req_html or '<div class="mu">Запросы в журнале не найдены.</div>'}</div></section>
-<section data-tab="API-токены"><p class="intro">Токены этого чата по видам и стоимость по ценам API.</p>
+<section data-tab="API-токены"><p class="intro">Расход организации по API, затем токены и расчётная стоимость этого чата.</p>
+{org_html}<div class="card" id="drop"><h2>Расход из файла Console</h2>
+<div class="mu">Страница Cost в Claude Console, значок скачивания. Выберите файл claude_api_cost_….csv или перетащите его сюда. Файл читается только на этой странице и никуда не отправляется.</div>
+<p><input type="file" id="csv" accept=".csv" aria-label="Файл расходов из Console"> <button class="more" id="csvx" hidden>Убрать файл</button></p><div id="csvout"></div></div>
 {api_html}{price}</section>
 <section data-tab="Рутины"><p class="intro">Что этот чат запланировал и какие рутины сохранены на компьютере.</p>{routines}</section>
 <section data-tab="MCP"><p class="intro">Серверы MCP, которые вызывались в этом чате. Нажмите на строку, чтобы увидеть инструменты.</p>{mcp_html}</section>
@@ -772,7 +942,7 @@ page = f'''<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name
 <div class="card"><div class="keys"><span><i style="background:var(--ok)"></i>Открыт по ссылке</span><span><i style="background:var(--pu)"></i>Скилл</span><span><i style="background:var(--wa)"></i>Открыт без ссылки</span></div><div class="zb"><button data-z="0.8">− Уменьшить</button><button data-z="1.25">+ Увеличить</button><button data-z="0">Вся схема</button></div><div id="gw">{graph}</div><div class="mu">Номер показывает порядок первого открытия, отображаются первые 60 файлов. Размер точки соответствует примерному числу токенов. Линия означает, что в открытом ранее файле есть ссылка на следующий; сам переход является предположением. Нажмите на точку, чтобы выделить её связи, или на свободное место, чтобы снять выделение.</div></div></section>
 <section data-tab="Неоткрытые"><p class="intro">Файлы, которые не открывались ни в одной сохранённой сессии, по причинам и папкам.</p>
 <div class="card"><h2>Неоткрытые файлы: {len(dead)} из {len(files)}</h2><div class="mu">Учтены сохранённые журналы проекта: {len(logs)}. Причина определяется по ссылкам и разделам ## Load; содержание диалога не анализируется.</div></div>{dead_html}</section>
-</main><script>{js}</script></body></html>'''
+</main><script>{js}{CSV_JS}</script></body></html>'''
 
 out = vault / 'materials' / 'reports' / f'session-{sid}.html'
 out.parent.mkdir(parents=True, exist_ok=True)
