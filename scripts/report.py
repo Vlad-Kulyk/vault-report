@@ -624,12 +624,12 @@ def org_blocks():
     except OSError:
         key = ''
     if not key:
-        return ('<div class="card"><h2>Расход организации по API</h2><div class="mu">Не подключён. Если у вас есть Admin API key '
-                '(sk-ant-admin…) организации Claude Console, выполните команду в терминале. Она создаст файл и откроет его:</div>'
+        return ('<details class="card slim"><summary>Расход по Admin-ключу: не подключён. Как подключить</summary>'
+                '<div class="mu">Нужен Admin API key (sk-ant-admin…) организации Claude Console. Команда создаст файл и откроет его:</div>'
                 '<pre><code>mkdir -p ~/.config/vault-report &amp;&amp; touch ~/.config/vault-report/admin-key &amp;&amp; '
                 'chmod 600 ~/.config/vault-report/admin-key &amp;&amp; open -e ~/.config/vault-report/admin-key</code></pre>'
-                '<div class="mu">Вставьте ключ одной строкой и сохраните. Этот ключ управляет всей организацией: не присылайте его '
-                'в чат и никому не передавайте. Без ключа можно загрузить файл расходов ниже.</div></div>')
+                '<div class="mu">Вставьте ключ одной строкой и сохраните. Ключ управляет всей организацией: не передавайте его '
+                'и не присылайте в чат.</div></details>')
     if not re.fullmatch(r'sk-ant-admin[\w-]+', key):
         return ('<div class="card"><h2>Расход организации по API</h2><div class="mu">В файле admin-key не Admin API key: '
                 'он начинается с sk-ant-admin. Обычный ключ расходы не читает, поэтому никуда не отправлен.</div></div>')
@@ -840,7 +840,7 @@ input[type=search]{font:inherit;width:100%;box-sizing:border-box;background:var(
 .bar{display:block;height:10px;background:var(--ac);border-radius:3px}.sq{display:inline-block;width:13px;height:13px;margin:0 4px 4px 0;border-radius:4px;vertical-align:middle;background:var(--idle)}.sq.o{background:var(--ok)}.sq.x{background:var(--wa)}.sq.m{background:var(--er)}.sq.n{background:var(--idle)}
 .pie{display:flex;gap:32px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.ring{width:160px;height:160px;border-radius:50%;display:grid;place-items:center;position:relative}.ring::before{content:"";position:absolute;inset:24px;border-radius:50%;background:var(--card)}.ring b{position:relative;font-size:20px}
 .dir{border-top:1px solid var(--ln);padding:6px 0}.dir>summary{font-weight:700}.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;padding:3px 0 3px 18px;overflow-wrap:anywhere}
-.t-mcp{display:grid;grid-template-columns:minmax(0,1fr) 80px 130px;gap:10px;padding:7px 0}pre{overflow-x:auto;white-space:pre-wrap;word-break:break-all;user-select:all}.clip{max-height:4.6em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 55%,transparent)}.more{background:none;border:0;padding:0;margin:0 0 10px;color:var(--ac);font:inherit;cursor:pointer}.got{display:grid;grid-template-columns:minmax(0,1fr) 64px 130px;gap:10px;align-items:center;padding:5px 0;border-top:1px solid var(--ln)}.got code{justify-self:start;overflow-wrap:anywhere}.intro{color:var(--mu);margin:14px 0 0}.duo{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px;margin-top:12px}.duo .card{margin:0}.duo .pie{flex-direction:column;align-items:flex-start;gap:14px}.duo .ring{align-self:center}
+.t-mcp{display:grid;grid-template-columns:minmax(0,1fr) 80px 130px;gap:10px;padding:7px 0}pre{overflow-x:auto;white-space:pre-wrap;word-break:break-all;user-select:all}.card.slim{padding:10px 16px}.slim>summary{cursor:pointer}.pick{display:flex;flex-wrap:wrap;align-items:center;gap:14px}.pick .more{margin:0}.slim pre{margin:8px 0}.clip{max-height:4.6em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 55%,transparent)}.more{background:none;border:0;padding:0;margin:0 0 10px;color:var(--ac);font:inherit;cursor:pointer}.got{display:grid;grid-template-columns:minmax(0,1fr) 64px 130px;gap:10px;align-items:center;padding:5px 0;border-top:1px solid var(--ln)}.got code{justify-self:start;overflow-wrap:anywhere}.intro{color:var(--mu);margin:14px 0 0}.duo{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px;margin-top:12px}.duo .card{margin:0}.duo .pie{flex-direction:column;align-items:flex-start;gap:14px}.duo .ring{align-self:center}
 .t-files,.t-req{display:grid;gap:10px;align-items:center;padding:7px 0}.t-files{grid-template-columns:minmax(0,1.3fr) minmax(0,1.5fr) 80px 64px 104px}.t-req{grid-template-columns:30px 96px minmax(0,1fr) 60px}
 .th{color:var(--mu);font-size:12px}.line{border-top:1px solid var(--ln)}.line>summary{list-style:none;overflow-wrap:anywhere}.line>summary::-webkit-details-marker{display:none}.line>summary:hover{background:var(--code)}.num{text-align:right}.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.inside{padding:2px 0 10px 40px}.said{color:var(--tx);white-space:pre-wrap;margin-bottom:6px}
 .keys{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px}.keys i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px}
@@ -929,9 +929,8 @@ page = f'''<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name
 <section data-tab="Запросы"><p class="intro">Запросы по порядку и файлы волта, открытые для каждого. Нажмите на строку, чтобы увидеть подробности.</p>
 <div class="card">{req_html or '<div class="mu">Запросы в журнале не найдены.</div>'}</div></section>
 <section data-tab="API-токены"><p class="intro">Расход организации по API, затем токены и расчётная стоимость этого чата.</p>
-{org_html}<div class="card" id="drop"><h2>Расход из файла Console</h2>
-<div class="mu">Страница Cost в Claude Console, значок скачивания. Выберите файл claude_api_cost_….csv или перетащите его сюда. Файл читается только на этой странице и никуда не отправляется.</div>
-<p><input type="file" id="csv" accept=".csv" aria-label="Файл расходов из Console"> <button class="more" id="csvx" hidden>Убрать файл</button></p><div id="csvout"></div></div>
+{org_html}<div class="card slim" id="drop"><div class="pick"><b>Расход из файла Console</b><input type="file" id="csv" accept=".csv" aria-label="Файл расходов из Console"><button class="more" id="csvx" hidden>Убрать файл</button></div>
+<div class="mu">CSV со страницы Cost. Можно перетащить сюда. Читается только на этой странице.</div><div id="csvout"></div></div>
 {api_html}{price}</section>
 <section data-tab="Рутины"><p class="intro">Что этот чат запланировал и какие рутины сохранены на компьютере.</p>{routines}</section>
 <section data-tab="MCP"><p class="intro">Серверы MCP, которые вызывались в этом чате. Нажмите на строку, чтобы увидеть инструменты.</p>{mcp_html}</section>
