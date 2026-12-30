@@ -145,6 +145,7 @@ for line in transcript.open(errors='ignore'):
 
 def tok(chars):
     return round(chars / 3.5)
+other_chars = 0  # output of commands, searches and files outside the vault
 
 events, skills = [], []
 foreign = collections.OrderedDict()
@@ -164,14 +165,19 @@ for cid in order:
         if p in fileset:
             how = 'строки с %s, %s' % (inp.get('offset'), inp.get('limit') or 'до конца') if inp.get('offset') else 'весь файл'
             events.append((ts, p, name, how if name == 'Read' else 'правка', tok(len(out)) if name == 'Read' else 0))
-        elif name == 'Read' and p.startswith('..'):
-            outside = [full.replace(str(Path.home()), '~')]
+        elif name == 'Read':
+            other_chars += len(out)
+            if p.startswith('..'):
+                outside = [full.replace(str(Path.home()), '~')]
     elif name == 'WebFetch':
         outside = [inp.get('url', '')]
     elif name == 'Bash':
         hit, outside = reads_in(inp.get('command', ''), cwds.get(cid))
+        other_chars += len(out) * (1 - len(hit) / max(1, len(hit) + len(outside)))
         for p in hit:
             events.append((ts, p, 'команда', inp.get('description', ''), tok(len(out) / (len(hit) + len(outside)))))
+    elif name in ('Grep', 'Glob'):
+        other_chars += len(out)
     for o in outside:
         # Temporary and service files are the agent's own scratch, not a source.
         if o.startswith(('/private/tmp/', '/tmp/', '/var/', '~/.claude/')):
@@ -301,6 +307,36 @@ keys = ''.join(f'<div><span class="sq" style="background:{colour}"></span> {name
 spent = (f'<div class="card"><h2>Расход токенов</h2><div class="pie"><div class="ring" role="img" aria-label="Новые токены по видам" '
          f'style="background:conic-gradient({",".join(stops)})"><b>{k(fresh)}</b></div><div>{keys}</div></div>'
          f'<div class="mu">Отдельно прочитано из кэша (повторно): {full(tot["cache_read_input_tokens"])}.</div></div>')
+
+# Where the new tokens went. Only the total and the answers are exact, the rest comes from text size.
+def size_tok(f):
+    return tok(len((vault / f).read_text(errors='ignore'))) if (vault / f).is_file() else 0
+RULES = ('CLAUDE.md', 'AGENTS.md', 'PROJECT_MAP.md', 'system/', '.claude/')
+used = collections.Counter()
+for p, t in file_tok.items():
+    used['extra' if kind(p) == 'x' else 'rules' if p.startswith(RULES) else 'notes'] += t
+# Loaded by the app itself, so they are not among the reads.
+loaded = (auto | {'CLAUDE.md'}) if reads else set()
+loaded |= {f'.claude/skills/{s}/SKILL.md' for s in skills}
+used['rules'] += sum(size_tok(f) for f in loaded if f in fileset)
+used['code'] = tok(other_chars)
+used['answers'] = tot['output_tokens']
+used['rest'] = max(0, fresh - sum(used.values()))
+PARTS = [('rules', 'var(--ac)', 'Правила и карты'), ('notes', '#ff6fae', 'Знания'), ('code', 'var(--ok)', 'Код и тесты'),
+         ('answers', 'var(--pu)', 'Ответы модели'), ('extra', 'var(--wa)', 'Лишнее чтение'), ('rest', 'var(--no)', 'Остальное')]
+base = sum(used.values()) or 1
+exact = {key: used[key] * 100 / base for key, _, _ in PARTS}
+share = {key: int(v) for key, v in exact.items()}
+for key in sorted(exact, key=lambda x: share[x] - exact[x])[:100 - sum(share.values()) if fresh else 0]:
+    share[key] += 1
+at, stops = 0, []
+for key, colour, _ in PARTS:
+    stops.append(f'{colour} {at:.2f}% {at + exact[key]:.2f}%')
+    at += exact[key]
+keys = ''.join(f'<div><span class="sq" style="background:{colour}"></span> {name} — {share[key]}%</div>' for key, colour, name in PARTS)
+themes = (f'<div class="card"><h2>По темам (оценка)</h2><div class="pie"><div class="ring" role="img" aria-label="Доли новых токенов" '
+         f'style="background:conic-gradient({",".join(stops)})"><b>{k(fresh)}</b></div><div>{keys}</div></div>'
+         '<div class="mu">Доли примерные, по объёму текста. Точные числа из лога: всего новых токенов и ответы модели.</div></div>')
 
 def square(p):
     s = status(p)
@@ -484,7 +520,7 @@ const nodes=[...g.querySelectorAll('g[data-i]')],lines=[...g.querySelectorAll('l
 g.onclick=e=>{if(moved)return;const n=e.target.closest('g[data-i]'),i=n&&n.dataset.i,near=new Set([i]);
 lines.forEach(l=>{const on=n&&(l.dataset.a===i||l.dataset.b===i);if(on){near.add(l.dataset.a);near.add(l.dataset.b)}l.classList.toggle('hi',!!on);l.classList.toggle('dim',!!n&&!on)});
 nodes.forEach(m=>m.classList.toggle('dim',!!n&&!near.has(m.dataset.i)))};
-const tabs={'Обзор':['Итог','Карта волта','Расход токенов','Проверки'],'Запросы':['По запросам'],'Файлы':['Файлы волта','Повторные','Сторонние'],'Граф':['Граф маршрута'],'Не открытые':['Не открывались']};
+const tabs={'Обзор':['Итог','Карта волта','Расход токенов','По темам','Проверки'],'Запросы':['По запросам'],'Файлы':['Файлы волта','Повторные','Сторонние'],'Граф':['Граф маршрута'],'Не открытые':['Не открывались']};
 const main=document.querySelector('main');let cur='Обзор';const parts=[...main.children].filter(e=>!e.matches('header,nav,script'));
 for(const el of parts){const h=el.querySelector(':scope>h2');const name=h?h.textContent:el.textContent.trim().startsWith('Итог')?'Итог':el.classList.contains('cards')&&el.querySelector('h2')===null&&el.textContent.includes('Новые токены')?'Итог':null;
 if(name){const t=Object.keys(tabs).find(k=>tabs[k].some(p=>name.startsWith(p)));if(t)cur=t}el.dataset.tab=cur}
@@ -498,6 +534,7 @@ page = f'''<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name
 <div class="card" style="border-color:var(--wa)"><b>Итог.</b> {esc('. '.join(summary))}.</div><div class="cards">{cards}</div>
 <div class="card"><h2>Карта волта</h2>{vault_map}<div>{legend}</div></div>
 {spent}
+{themes}
 <div class="card"><h2>Граф маршрута</h2><div class="zb"><button data-z="0.8">− отдалить</button><button data-z="1.25">+ приблизить</button><button data-z="0">вся схема</button></div><div id="gw">{graph}</div><div class="mu">Числа — порядок первого открытия, показаны первые 60. Размер точки — примерные токены. Линия: в раннем файле есть ссылка на этот, это предположение о переходе. Нажмите на точку, чтобы увидеть её связи; нажмите мимо, чтобы сбросить.</div></div>
 <div class="card"><h2>По запросам</h2>{req_html or '<div class="mu">Запросы в логе не найдены.</div>'}</div>
 <div class="card"><h2>Файлы волта подробно</h2><input id="q" type="search" placeholder="поиск по имени файла" aria-label="поиск по имени файла"><div id="fl">{details or '<div class="mu">Файлы волта не читались.</div>'}</div></div>
