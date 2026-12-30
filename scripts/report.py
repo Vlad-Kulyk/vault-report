@@ -108,6 +108,17 @@ def prompt_text(d):
         return None
     return ' '.join(c.split())
 
+def typed_skill(d):
+    """(skill, arguments) when the person started a vault skill by typing /name, else None."""
+    c = (d.get('message') or {}).get('content')
+    if d.get('type') != 'user' or d.get('isMeta') or d.get('isSidechain') or not isinstance(c, str) or not c.startswith('<command-'):
+        return None
+    name = re.search(r'<command-name>/?([^<]+)</command-name>', c)
+    if not name or f'.claude/skills/{name[1]}/SKILL.md' not in fileset:
+        return None
+    args = re.search(r'(?s)<command-args>(.*?)</command-args>', c)
+    return name[1], ' '.join(args[1].split()) if args else ''
+
 calls, results, usage, times = {}, {}, {}, []
 order = []
 prompts = []
@@ -123,6 +134,15 @@ for line in transcript.open(errors='ignore'):
     said = prompt_text(d)
     if said:
         prompts.append((d.get('timestamp', ''), said))
+    typed = typed_skill(d)
+    if typed:
+        # No Skill tool call is logged for it, so record one here.
+        ts, cid = d.get('timestamp', ''), f'typed-{len(order)}'
+        prompts.append((ts, f'/{typed[0]} {typed[1]}'.strip()))
+        calls[cid] = ('Skill', {'skill': typed[0]}, ts)
+        order.append(cid)
+        asked[cid] = len(prompts) - 1
+        cwds[cid] = d.get('cwd') or str(vault)
     m = d.get('message') or {}
     if m.get('usage') and m.get('id'):
         usage[m['id']] = m['usage']
@@ -393,11 +413,16 @@ ran = set(skills)
 for log in logs:
     with log.open(errors='ignore') as fh:
         for line in fh:
-            if '"tool_use"' not in line:
+            if '"tool_use"' not in line and '<command-name>' not in line:
                 continue
             try:
                 d = json.loads(line)
             except ValueError:
+                continue
+            typed = typed_skill(d)
+            if typed:
+                ran.add(typed[0])
+                everywhere.add(f'.claude/skills/{typed[0]}/SKILL.md')
                 continue
             for c in (d.get('message') or {}).get('content') or []:
                 if not isinstance(c, dict) or c.get('type') != 'tool_use':
@@ -449,7 +474,7 @@ def reason(f):
     near = [g for g in files if g not in CATALOGS and g not in dead and not g.endswith('/SKILL.md')
             and len(refs(g)) <= 15 and not re.search(r'(?i)(index|changelog|log|hot)\.md$', g) and f in refs(g)]
     if near:
-        return 'maybe', f'Ссылка есть в открывавшемся файле {short(near[0])}'
+        return 'maybe', short(near[0])
     later = [n for n in all_skills if f in loads[n] and n not in ran]
     if later:
         return 'skip', f'Нужен скиллу {later[0]}, который не запускался'
@@ -468,15 +493,28 @@ for f in dead:
 dead_html = '<div class="cards">' + ''.join(
     f'<div class="card" style="border-top:3px solid var(--{c})">{t}<div class="big" style="color:var(--{c})">{len(grouped[g])}</div><div class="mu">{hint}</div></div>'
     for g, c, t, hint in GROUPS) + '</div>'
+# One block per group, split by folder, so a long list stays readable.
+def place(f):
+    parts = f.split('/')
+    if f.startswith('.claude/skills/'):
+        return '.claude/skills', '/'.join(parts[2:])
+    return '/'.join(parts[:-1]) or 'Корневая папка', parts[-1]
 for g, c, t, hint in GROUPS:
-    by_why = collections.defaultdict(list)
+    if not grouped[g]:
+        continue
+    head = 'Где есть ссылка' if g == 'maybe' else 'Причина'
+    dirs = collections.defaultdict(list)
     for f, w in grouped[g]:
-        by_why[w].append(f)
+        folder, name = place(f)
+        dirs[folder].append((name, w))
     body = ''.join(
-        f'<div class="row" style="display:block"><div class="mu">{esc(w)} · {len(v)}</div>' + ''.join(f'<span class="chip"><code>{esc(f)}</code></span>' for f in v) + '</div>'
-        for w, v in sorted(by_why.items(), key=lambda kv: -len(kv[1])))
-    is_open = ' open' if g != 'skip' and grouped[g] else ''
-    dead_html += f'<details class="card"{is_open}><summary style="color:var(--{c})"><b>{t}: {len(grouped[g])}</b></summary>{body or "<div class=mu>Таких файлов нет.</div>"}</details>'
+        f'<details class="dir"{" open" if g == "miss" else ""}><summary>{esc(folder)} <span class="mu">· {len(v)}</span></summary>'
+        f'<div class="pair mu"><span>Файл</span><span>{head}</span></div>'
+        + ''.join(f'<div class="pair"><span>{esc(name)}</span><span class="mu">{esc(w)}</span></div>' for name, w in sorted(v))
+        + '</details>'
+        for folder, v in sorted(dirs.items(), key=lambda kv: (-len(kv[1]), kv[0])))
+    is_open = '' if g == 'skip' else ' open'
+    dead_html += f'<details class="card"{is_open}><summary style="color:var(--{c})"><b>{t}: {len(grouped[g])}</b></summary>{body}</details>'
 
 # 3: what was opened for each request.
 req_html = ''
@@ -500,6 +538,7 @@ h1{font-size:21px;margin:0}h2{font-size:13px;margin:0 0 10px;color:var(--mu);tex
 input[type=search]{font:inherit;width:100%;box-sizing:border-box;background:var(--code);color:var(--tx);border:1px solid var(--ln);border-radius:6px;padding:5px 10px;margin-bottom:6px}#gw g{cursor:pointer}#gw .dim{opacity:.12}#gw line.hi{stroke:var(--ac);stroke-width:3}#gw{height:520px;overflow:auto;border:1px solid var(--ln);border-radius:8px;cursor:grab;background:var(--bg)}#gw svg{display:block;margin:auto}.zb{display:flex;gap:8px;margin-bottom:8px}.zb button{font:inherit;background:var(--code);color:var(--tx);border:1px solid var(--ln);border-radius:6px;padding:3px 10px;cursor:pointer}.dead{border:2px solid var(--er)}.dead h2{color:var(--er)}.chip{display:inline-block;margin:0 6px 6px 0}
 .bar{display:block;height:10px;background:var(--ac);border-radius:3px}.sq{display:inline-block;width:13px;height:13px;margin:0 4px 4px 0;border-radius:4px;vertical-align:middle;background:var(--idle)}.sq.o{background:var(--ok)}.sq.x{background:var(--wa)}.sq.m{background:var(--er)}.sq.n{background:var(--idle)}
 .pie{display:flex;gap:32px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.ring{width:160px;height:160px;border-radius:50%;display:grid;place-items:center;position:relative}.ring::before{content:"";position:absolute;inset:24px;border-radius:50%;background:var(--card)}.ring b{position:relative;font-size:20px}
+.dir{border-top:1px solid var(--ln);padding:6px 0}.dir>summary{font-weight:700}.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;padding:3px 0 3px 18px;overflow-wrap:anywhere}
 header{padding-bottom:4px}[hidden]{display:none!important}
 nav{position:sticky;top:0;z-index:2;display:flex;gap:4px;flex-wrap:wrap;background:var(--bg);border-bottom:1px solid var(--ln);padding:10px 0 0;margin-top:8px}
 nav button{font:inherit;background:none;border:0;border-bottom:3px solid transparent;color:var(--mu);padding:6px 14px;cursor:pointer}nav button.on{color:var(--tx);border-bottom-color:var(--ac);font-weight:700}nav i{font-style:normal;background:var(--code);border-radius:10px;padding:0 7px;margin-left:4px;font-size:11px}
