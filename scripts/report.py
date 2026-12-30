@@ -4,7 +4,7 @@
 Usage: report.py TRANSCRIPT.jsonl VAULT_DIR [--open]
 Writes VAULT_DIR/materials/reports/session-<id>.html and prints one JSON line.
 """
-import collections, datetime, fnmatch, hashlib, html, json, os, re, shlex, subprocess, sys, time
+import collections, datetime, fnmatch, hashlib, html, itertools, json, os, re, shlex, subprocess, sys, time
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
@@ -36,7 +36,9 @@ def links_in(text, base=''):
         found.update(by_stem.get(link.strip().rstrip('\\').split('/')[-1], []))
     return found
 
-READERS = {'cat', 'head', 'tail', 'sed', 'grep', 'rg', 'awk', 'less', 'nl'}
+READERS = {'cat', 'head', 'tail', 'sed', 'awk', 'less', 'nl'}
+SEARCHERS = {'grep', 'rg', 'egrep'}
+FEW = 8  # a mask that matches more files than this is a sweep over the vault, not reading
 EXT = re.compile(r'\.(md|pdf|txt|json|ya?ml|py|tsx?|html|csv)$')
 
 # A separator counts only outside quotes and comments; the other branches just step over them.
@@ -50,20 +52,31 @@ def segments(cmd):
             at = m.end()
     yield cmd[at:]
 
+# Quoted text is stepped over; a redirect goes away with its file, because that file is written, not read.
+QUOTED = r'''\\.|'[^']*'|"(?:\\.|[^"\\])*"'''
+REDIRECT = re.compile(rf'''({QUOTED})|\d*>>?\s*(?:{QUOTED}|[^\s"'\\])*''', re.S)
+
 def reads_in(cmd, cwd):
-    """(vault files, outside files) that a shell command really reads."""
-    vault_hits, outside = [], []
+    """(opened vault files, vault files only searched inside, outside files) of a shell command."""
+    opened, searched, outside = [], [], []
     for repo, path in re.findall(r'repos/([\w.-]+/[\w.-]+)/(?:contents/?|(?=readme))([^\s\'"?|)]*)', cmd):
         outside.append(f'github.com/{repo}/{path.split("$")[0]}'.rstrip('/'))
     # Heredoc bodies are data being written, not files being read.
     cmd = re.sub(r'<<-?\s*([\'"]?)(\w+)\1[^\n]*\n.*?\n\2(?=\n|$)', ' ', cmd, flags=re.S)
-    env, loop = {}, {}
     cur = cwd or str(vault)
+    env, loop = {'HOME': str(Path.home()), 'PWD': cur}, {}
 
-    def expand(token):
-        return re.sub(r'\$\{?(\w+)\}?', lambda m: env.get(m[1], m[0]), token)
+    def expand(token, values=env):
+        return re.sub(r'\$(?:\{(\w+)\}|(\w+))', lambda m: values.get(m[1] or m[2], m[0]), token)
+
+    def each(token):
+        """The token with every value of the loops around it."""
+        token = expand(token)
+        names = [n for n in loop if expand(token, {n: ''}) != token]
+        return [expand(token, dict(zip(names, values))) for values in itertools.product(*(loop[n] for n in names))]
 
     for seg in segments(cmd):
+        seg = REDIRECT.sub(lambda m: m[1] or ' ', seg)
         try:
             words = shlex.split(seg, comments=True)
         except ValueError:
@@ -72,36 +85,36 @@ def reads_in(cmd, cwd):
             words = words[1:]
         while words and re.match(r'^\w+=', words[0]):
             name, value = words[0].split('=', 1)
-            env[name] = expand(value).replace('$PWD', cur)
+            env[name] = expand(value)
             words = words[1:]
         if not words:
             continue
         if words[0] == 'cd' and len(words) > 1:
-            cur = os.path.normpath(os.path.join(cur, os.path.expanduser(expand(words[1]))))
+            cur = env['PWD'] = os.path.normpath(os.path.join(cur, os.path.expanduser(expand(words[1]))))
             continue
         if words[0] == 'for' and len(words) > 3 and words[2] == 'in':
-            loop[words[1]] = words[3:]
+            env.pop(words[1], None)
+            loop[words[1]] = [v for w in words[3:] for v in each(w)]
             continue
-        if os.path.basename(words[0]) not in READERS or (words[0] == 'sed' and any(w.startswith('-i') for w in words)):
+        tool = os.path.basename(words[0])
+        if tool not in READERS | SEARCHERS or (tool == 'sed' and any(w.startswith('-i') for w in words)):
             continue
-        args = []
-        for w in words[1:]:
-            var = re.fullmatch(r'\$\{?(\w+)\}?', w)
-            args += loop.get(var[1], [w]) if var else [w]
-        for w in args:
-            w = expand(w)
+        hits = searched if tool in SEARCHERS else opened
+        for w in (v for word in words[1:] for v in each(word)):
             if w.startswith('-') or '$' in w or not EXT.search(w):
                 continue
             full = os.path.normpath(os.path.join(cur, os.path.expanduser(w)))
             rel = os.path.relpath(full, vault)
             if '*' in w or '?' in w:
                 if not rel.startswith('..'):
-                    vault_hits += [f for f in files if fnmatch.fnmatch(f, rel)]
+                    match = [f for f in files if fnmatch.fnmatch(f, rel)]
+                    hits += match if len(match) <= FEW else []
             elif rel in fileset:
-                vault_hits.append(rel)
+                hits.append(rel)
             elif rel.startswith('..') and os.path.basename(full):
                 outside.append(full.replace(str(Path.home()), '~'))
-    return list(dict.fromkeys(vault_hits)), list(dict.fromkeys(outside))
+    opened = list(dict.fromkeys(opened))
+    return opened, [f for f in dict.fromkeys(searched) if f not in opened], list(dict.fromkeys(outside))
 
 def prompt_text(d):
     """The words the person typed, or None for tool results and system entries."""
@@ -248,10 +261,11 @@ for cid in order:
     elif name == 'WebFetch':
         outside = [inp.get('url', '')]
     elif name == 'Bash':
-        hit, outside = reads_in(inp.get('command', ''), cwds.get(cid))
-        other_chars += len(out) * (1 - len(hit) / max(1, len(hit) + len(outside)))
+        hit, searched, outside = reads_in(inp.get('command', ''), cwds.get(cid))
+        named = len(hit) + len(searched) + len(outside)
+        other_chars += len(out) * (1 - len(hit) / max(1, named))
         for p in hit:
-            events.append((ts, p, 'команда', inp.get('description', ''), tok(len(out) / (len(hit) + len(outside)))))
+            events.append((ts, p, 'команда', inp.get('description', ''), tok(len(out) / named)))
     elif name in ('Grep', 'Glob'):
         other_chars += len(out)
     for o in outside:
@@ -716,6 +730,7 @@ order_html = ''.join(f'<div class="row" style="grid-template-columns:minmax(0,1f
 
 # "Never opened" across the sessions still on disk.
 everywhere = set(auto)
+grepped = set()  # only searched inside
 logs = list(transcript.parent.glob('*.jsonl'))
 ran = set(skills)
 for log in logs:
@@ -742,7 +757,9 @@ for log in logs:
                     ran.add(inp.get('skill', ''))
                     everywhere.add(f".claude/skills/{inp.get('skill', '')}/SKILL.md")
                 elif c.get('name') == 'Bash':
-                    everywhere.update(reads_in(inp.get('command', ''), d.get('cwd'))[0])
+                    hit, searched, _ = reads_in(inp.get('command', ''), d.get('cwd'))
+                    everywhere.update(hit)
+                    grepped.update(searched)
 for log in (a for main_log in logs for a in agent_logs(main_log)):
     with log.open(errors='ignore') as fh:
         for line in fh:
@@ -762,7 +779,9 @@ for log in (a for main_log in logs for a in agent_logs(main_log)):
                     ran.add(inp.get('skill', ''))
                     everywhere.add(f".claude/skills/{inp.get('skill', '')}/SKILL.md")
                 elif c.get('name') == 'Bash':
-                    everywhere.update(reads_in(inp.get('command', ''), d.get('cwd'))[0])
+                    hit, searched, _ = reads_in(inp.get('command', ''), d.get('cwd'))
+                    everywhere.update(hit)
+                    grepped.update(searched)
 dead = [f for f in files if f not in everywhere]
 
 linked = set()
@@ -793,6 +812,8 @@ def reason(f):
     must = [n for n in all_skills if n in ran and f in loads[n]]
     if must:
         return 'miss', f'Скилл {must[0]} запускался, файл указан в его разделе ## Load'
+    if f in grepped:
+        return 'grep', 'Искали внутри файла, но не открывали'
     if f not in linked:
         return 'orphan', 'Ссылок из других файлов нет, поэтому файл сложно найти'
     own = next((n for n in all_skills if f.startswith(f'.claude/skills/{n}/')), None)
@@ -813,6 +834,7 @@ def reason(f):
 
 GROUPS = [('miss', 'er', 'Обязательные', 'Требовались по правилам'),
           ('maybe', 'wa', 'Требуют проверки', 'Есть ссылка из открытой заметки'),
+          ('grep', 'ac', 'Только поиск', 'Искали внутри, но не открывали'),
           ('orphan', 'pu', 'Без ссылок', 'На файл нет ссылок'),
           ('skip', 'mu', 'Не требовались', 'Оснований для чтения не было')]
 grouped = collections.defaultdict(list)
