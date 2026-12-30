@@ -284,15 +284,23 @@ folders = collections.defaultdict(list)
 for f in files:
     folders[folder_of(f)].append(f)
 # Exact token counts from the log, by kind. The log has no counts per file.
-KINDS = [('cache_read_input_tokens', 'Прочитано из кэша (повторно)'), ('cache_creation_input_tokens', 'Записано в кэш (новый текст)'),
-         ('output_tokens', 'Ответы модели'), ('input_tokens', 'Новый ввод мимо кэша')]
+# Cache reads are some 98% of all tokens, so they stay out of the ring to keep the rest visible.
+PARTS = [('cache_creation_input_tokens', 'var(--ac)', 'Записано в кэш (новый текст)'), ('output_tokens', 'var(--pu)', 'Ответы модели'),
+         ('input_tokens', 'var(--wa)', 'Новый ввод мимо кэша')]
 def full(n):
     return f'{n:,}'.replace(',', ' ')
-total = sum(tot[key] for key, _ in KINDS)
-spent = ''.join(
-    f'<div class="row" style="grid-template-columns:240px minmax(0,1fr) 110px"><span>{name}</span><span><span class="bar" style="width:{tot[key] * 100 / (total or 1):.2f}%"></span></span><span>{full(tot[key])}</span></div>'
-    for key, name in KINDS)
-spent = (f'<div class="card"><h2>Расход токенов</h2>{spent}<div class="row" style="grid-template-columns:minmax(0,1fr) 110px"><b>Всего</b><b>{full(total)}</b></div></div>')
+def percent(n):
+    share = n * 100 / (fresh or 1)
+    return '<1%' if 0 < share < 1 else f'{share:.0f}%'
+at, stops = 0, []
+for key, colour, _ in PARTS:
+    end = at + tot[key] * 100 / (fresh or 1)
+    stops.append(f'{colour} {at:.3f}% {end:.3f}%')
+    at = end
+keys = ''.join(f'<div><span class="sq" style="background:{colour}"></span> {name}: {percent(tot[key])} · {full(tot[key])}</div>' for key, colour, name in PARTS)
+spent = (f'<div class="card"><h2>Расход токенов</h2><div class="pie"><div class="ring" role="img" aria-label="Новые токены по видам" '
+         f'style="background:conic-gradient({",".join(stops)})"><b>{k(fresh)}</b></div><div>{keys}</div></div>'
+         f'<div class="mu">Отдельно прочитано из кэша (повторно): {full(tot["cache_read_input_tokens"])}.</div></div>')
 
 def square(p):
     s = status(p)
@@ -455,6 +463,7 @@ h1{font-size:21px;margin:0}h2{font-size:13px;margin:0 0 10px;color:var(--mu);tex
 .row{display:grid;gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--ln)}.tag{font-weight:700;padding:1px 8px;border-radius:6px;border:1px solid currentColor;white-space:nowrap;font-size:12px}.ok{color:var(--ok)}.wa{color:var(--wa)}.er{color:var(--er)}
 input[type=search]{font:inherit;width:100%;box-sizing:border-box;background:var(--code);color:var(--tx);border:1px solid var(--ln);border-radius:6px;padding:5px 10px;margin-bottom:6px}#gw g{cursor:pointer}#gw .dim{opacity:.12}#gw line.hi{stroke:var(--ac);stroke-width:3}#gw{height:520px;overflow:auto;border:1px solid var(--ln);border-radius:8px;cursor:grab;background:var(--bg)}#gw svg{display:block;margin:auto}.zb{display:flex;gap:8px;margin-bottom:8px}.zb button{font:inherit;background:var(--code);color:var(--tx);border:1px solid var(--ln);border-radius:6px;padding:3px 10px;cursor:pointer}.dead{border:2px solid var(--er)}.dead h2{color:var(--er)}.chip{display:inline-block;margin:0 6px 6px 0}
 .bar{display:block;height:10px;background:var(--ac);border-radius:3px}.sq{display:inline-block;width:13px;height:13px;margin:0 4px 4px 0;border-radius:4px;vertical-align:middle;background:var(--idle)}.sq.o{background:var(--ok)}.sq.x{background:var(--wa)}.sq.m{background:var(--er)}.sq.n{background:var(--idle)}
+.pie{display:flex;gap:32px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.ring{width:160px;height:160px;border-radius:50%;display:grid;place-items:center;position:relative}.ring::before{content:"";position:absolute;inset:24px;border-radius:50%;background:var(--card)}.ring b{position:relative;font-size:20px}
 header{padding-bottom:4px}[hidden]{display:none!important}
 nav{position:sticky;top:0;z-index:2;display:flex;gap:4px;flex-wrap:wrap;background:var(--bg);border-bottom:1px solid var(--ln);padding:10px 0 0;margin-top:8px}
 nav button{font:inherit;background:none;border:0;border-bottom:3px solid transparent;color:var(--mu);padding:6px 14px;cursor:pointer}nav button.on{color:var(--tx);border-bottom-color:var(--ac);font-weight:700}nav i{font-style:normal;background:var(--code);border-radius:10px;padding:0 7px;margin-left:4px;font-size:11px}
