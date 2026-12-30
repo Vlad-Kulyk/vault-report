@@ -7,6 +7,20 @@ the session.
 The report is built by a local Python script from the session log. It calls no model and sends nothing anywhere.
 The report text is in Russian.
 
+## How it looks
+
+The row above the prompt:
+
+![Vault report button with Day and Week limits](docs/band.png)
+
+The report, overview tab (the data in the pictures is made up):
+
+![Report overview: totals, vault map and order checks](docs/report-overview.png)
+
+Files that were never opened, grouped by reason:
+
+![Report tab with never-opened files](docs/report-unopened.png)
+
 ## Requirements
 
 - Claude Code with mods support. Built and checked in the desktop app on macOS.
