@@ -68,18 +68,39 @@ The report holds the text of your prompts. Do not commit it if that matters.
 ## Organization API spend (optional)
 
 The API tokens tab can show your Claude Console organization: cost for 30 days by token type, model and day, tokens by
-model, and rate limits. It needs an [Admin API key](https://platform.claude.com/docs/en/manage-claude/admin-api-keys)
-(`sk-ant-admin…`). A personal Claude subscription such as Pro does not give one.
+model, and rate limits. It needs an **Admin API key** (`sk-ant-admin…`). A normal API key does not work, and a personal
+Claude subscription such as Pro does not give an Admin key.
+
+### 1. Get the key
+
+1. Sign in to the [Claude Console](https://platform.claude.com/). You need an organization and its **Admin** role. An
+   individual account has to set up an organization first, in
+   [Organization settings](https://platform.claude.com/settings/organization).
+2. Open [Admin keys](https://platform.claude.com/keys/admin-keys).
+3. Click **Create admin key**, name it, pick an expiration and click **Add**.
+4. Copy the key. It is shown only once.
+
+No such page or button means you do not have the Admin role: ask the owner of the organization, or use the CSV below.
+More in the [documentation](https://platform.claude.com/docs/en/manage-claude/admin-api-keys).
+
+### 2. Save it on your computer
+
+The file is `~/.config/vault-report/admin-key`. This command (macOS) creates it and opens it in TextEdit:
 
 ```bash
 mkdir -p ~/.config/vault-report && touch ~/.config/vault-report/admin-key && chmod 600 ~/.config/vault-report/admin-key && open -e ~/.config/vault-report/admin-key
 ```
 
-Run it, paste the key on one line and save. The script sends the key to `api.anthropic.com` only and never writes it to the
-report. Answers are cached for ten minutes in the same folder.
+Paste the key on one line and save. On another system, create the same file with any text editor.
 
-An Admin API key can manage the whole organization, so do not share it. A report built with it shows your organization's
-spend: check before you send the file to someone. Remove the file `admin-key` to turn this off.
+### 3. Check
+
+Press **Vault report** and open the API tokens tab. Error 401 or 403 means the key was not accepted.
+
+The script sends the key to `api.anthropic.com` only and never writes it to the report. Answers are cached for ten
+minutes in the same folder. An Admin API key can manage the whole organization: do not share it, do not put it in a
+repository or a chat. A report built with it shows your organization's spend, so check before you send the file to
+someone. Delete the file `admin-key` to turn this off.
 
 ### Without a key
 
