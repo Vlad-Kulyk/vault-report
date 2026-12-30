@@ -486,6 +486,70 @@ checks = [('PROJECT_MAP.md загружен в начале сессии', 'да
 checks += [('Запущено субагентов', str(len(agents))),
           ('Изменения файлов (без учёта команд)', str(edits)),
           ('Команды Git: commit, push, merge', str(len(commits)))]
+# Claude Code writes the price of the chat into the log now and then; the last record wins.
+cost = None
+for line in transcript.open(errors='ignore'):
+    if '"cost-state"' in line:
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get('type') == 'cost-state':
+            cost = d
+def money(x):
+    return f'${x:,.2f}'.replace(',', ' ')
+def row(a, b):
+    return f'<div class="row" style="grid-template-columns:minmax(0,1fr) 100px"><span>{esc(a)}</span><span>{esc(b)}</span></div>'
+if cost:
+    body = row('Всего', money(cost.get('totalCostUSD') or 0))
+    body += ''.join(row(m, money(u.get('costUSD') or 0)) for m, u in (cost.get('modelUsage') or {}).items())
+    body += '<div class="mu">Расчёт по ценам API из лога чата. При подписке эта сумма отдельно не списывается. Может отставать от чата.</div>'
+else:
+    body = '<div class="mu">В логе этого чата стоимости пока нет.</div>'
+price = f'<div class="card"><h2>Стоимость по API-ценам</h2>{body}</div>'
+
+# Routines: what this chat scheduled, and the routines saved on this computer. Cloud ones are not in any local file.
+ROUTINE = {'ScheduleWakeup': 'Отложенный запуск в этом чате', 'CronCreate': 'Создано расписание', 'CronDelete': 'Удалено расписание',
+           'RemoteTrigger': 'Обращение к облачным рутинам', 'mcp__scheduled-tasks__create_scheduled_task': 'Создана рутина',
+           'mcp__scheduled-tasks__update_scheduled_task': 'Изменена рутина', 'mcp__scheduled-tasks__delete_scheduled_task': 'Удалена рутина',
+           'mcp__scheduled-tasks__run_scheduled_task': 'Рутина запущена вручную'}
+done = collections.Counter(ROUTINE[c[0]] for c in calls.values() if c[0] in ROUTINE)
+config = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
+saved = sorted(p.parent.name for p in (config / 'scheduled-tasks').glob('*/SKILL.md'))
+body = ''.join(row(a, str(n)) for a, n in done.items()) or '<div class="mu">В этом чате рутины не создавались и не запускались.</div>'
+body += f'<div class="mu">Сохранено на этом компьютере ({len(saved)}){": " + esc(", ".join(saved)) if saved else ""}. Облачные рутины здесь не видны.</div>'
+routines = f'<div class="card"><h2>Рутины</h2>{body}</div>'
+# Connectors are logged by id; their readable name is in the instructions the app adds to the chat.
+server_names = {}
+for log in transcript.parent.glob('*.jsonl'):
+    with log.open(errors='ignore') as fh:
+        for line in fh:
+            if 'mcp_instructions_delta' in line:
+                for sid_, name in re.findall(r'## ([\w-]+)\\nThis connector is named \\"(.+?)\\"', line):
+                    server_names[sid_] = name
+mcp = collections.defaultdict(lambda: [collections.Counter(), 0])  # server: [tool calls, characters returned]
+for cid, c in calls.items():
+    if c[0].startswith('mcp__'):
+        server, _, tool = c[0][5:].partition('__')
+        mcp[server][0][tool] += 1
+        mcp[server][1] += len(results.get(cid, ''))
+body = ''
+for server, (tools, chars) in sorted(mcp.items(), key=lambda kv: -sum(kv[1][0].values())):
+    name = server_names.get(server) or (server[:8] if re.fullmatch(r'[0-9a-f-]{36}', server) else server.replace('_', ' '))
+    inner = ''.join(row(t, str(n)) for t, n in tools.most_common())
+    body += (f'<details class="line"><summary class="t-mcp"><span>{esc(name)}</span><span class="num">{sum(tools.values())}</span>'
+             f'<span class="num mu">~{round(chars / 3.5 / 1000, 1)}k</span></summary><div class="inside mu">{inner}</div></details>')
+if body:
+    body = '<div class="t-mcp th"><span>Сервер</span><span class="num">Вызовов</span><span class="num">Токены ответов</span></div>' + body
+body = body or '<div class="mu">MCP в этом чате не вызывались.</div>'
+mcp_html = f'<div class="card"><h2>MCP</h2>{body}</div>'
+kinds = [('input_tokens', 'Входные без кэша'), ('output_tokens', 'Ответы модели'), ('cache_creation_input_tokens', 'Записано в кэш'),
+         ('cache_read_input_tokens', 'Прочитано из кэша')]
+used_tok = collections.Counter()
+for u in list(usage.values()) + list(sub_usage.values()):
+    for key, _ in kinds:
+        used_tok[key] += u.get(key, 0) or 0
+api_html = f'<div class="card"><h2>API-токены</h2>{"".join(row(name, f"{used_tok[key]:,}".replace(",", " ")) for key, name in kinds)}</div>'
 order_html = ''.join(f'<div class="row" style="grid-template-columns:minmax(0,1fr) 100px"><span>{esc(a)}</span><span>{esc(b)}</span></div>' for a, b in checks)
 
 # "Never opened" across the sessions still on disk.
@@ -620,17 +684,23 @@ for g, c, t, hint in GROUPS:
 
 # 3: what was opened for each request.
 req_html = ''
+def said_html(said):
+    if len(said) <= 280 and said.count('\n') < 4:
+        return f'<div class="said">{esc(said)}</div>'
+    return (f'<div class="said clip">{esc(said)}</div>'
+            '<button class="more" onclick="this.textContent=this.previousElementSibling.classList.toggle(\'clip\')?\'Показать весь запрос\':\'Свернуть\'">Показать весь запрос</button>')
+
 for i, (ts, said) in enumerate(prompts):
     got = by_prompt.get(i, {})
     n_out = by_prompt_out.get(i, 0)
     brief = said if len(said) <= 70 else said[:70] + '…'
-    body = ''.join(f'<div><code>{esc(p)}</code> ~{k(t)} {tag(kind(p))}</div>' for p, t in got.items()) or '<div>Файлы волта не открывались.</div>'
+    body = ''.join(f'<div class="got"><code>{esc(p)}</code><span class="num">~{k(t)}</span><span>{tag(kind(p))}</span></div>' for p, t in got.items())
     if n_out:
         body += f'<div>Внешних источников: {n_out}</div>'
     if spawned.get(i):
         body += f'<div>Субагенты: {esc("; ".join(spawned[i]))}</div>'
     req_html += (f'<details class="line"><summary class="t-req"><span class="num">{i + 1}</span><span class="mu">{local(ts)}</span><span class="one">{esc(brief)}</span>'
-                 f'<span class="num {"ok" if got else "mu"}">{len(got)}</span></summary><div class="inside mu"><div class="said">{esc(said)}</div>{body}</div></details>')
+                 f'<span class="num {"ok" if got else "mu"}">{len(got)}</span></summary><div class="inside mu">{said_html(said)}{body}</div></details>')
 if req_html:
     req_html = '<div class="t-req th"><span class="num">№</span><span>Время</span><span>Запрос</span><span class="num">Файлов</span></div>' + req_html
 foreign_html = ''.join(f'<div class="row" style="grid-template-columns:minmax(0,1fr) 60px"><code>{esc(o)}</code><span>{n}</span></div>' for o, n in foreign.items()) or '<div class="mu">Внешние источники не использовались.</div>'
@@ -646,7 +716,7 @@ input[type=search]{font:inherit;width:100%;box-sizing:border-box;background:var(
 .bar{display:block;height:10px;background:var(--ac);border-radius:3px}.sq{display:inline-block;width:13px;height:13px;margin:0 4px 4px 0;border-radius:4px;vertical-align:middle;background:var(--idle)}.sq.o{background:var(--ok)}.sq.x{background:var(--wa)}.sq.m{background:var(--er)}.sq.n{background:var(--idle)}
 .pie{display:flex;gap:32px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.ring{width:160px;height:160px;border-radius:50%;display:grid;place-items:center;position:relative}.ring::before{content:"";position:absolute;inset:24px;border-radius:50%;background:var(--card)}.ring b{position:relative;font-size:20px}
 .dir{border-top:1px solid var(--ln);padding:6px 0}.dir>summary{font-weight:700}.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;padding:3px 0 3px 18px;overflow-wrap:anywhere}
-.intro{color:var(--mu);margin:14px 0 0}.duo{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px;margin-top:12px}.duo .card{margin:0}.duo .pie{flex-direction:column;align-items:flex-start;gap:14px}.duo .ring{align-self:center}
+.t-mcp{display:grid;grid-template-columns:minmax(0,1fr) 80px 130px;gap:10px;padding:7px 0}.clip{max-height:4.6em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 55%,transparent)}.more{background:none;border:0;padding:0;margin:0 0 10px;color:var(--ac);font:inherit;cursor:pointer}.got{display:grid;grid-template-columns:minmax(0,1fr) 64px 130px;gap:10px;align-items:center;padding:5px 0;border-top:1px solid var(--ln)}.got code{justify-self:start;overflow-wrap:anywhere}.intro{color:var(--mu);margin:14px 0 0}.duo{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px;margin-top:12px}.duo .card{margin:0}.duo .pie{flex-direction:column;align-items:flex-start;gap:14px}.duo .ring{align-self:center}
 .t-files,.t-req{display:grid;gap:10px;align-items:center;padding:7px 0}.t-files{grid-template-columns:minmax(0,1.3fr) minmax(0,1.5fr) 80px 64px 104px}.t-req{grid-template-columns:30px 96px minmax(0,1fr) 60px}
 .th{color:var(--mu);font-size:12px}.line{border-top:1px solid var(--ln)}.line>summary{list-style:none;overflow-wrap:anywhere}.line>summary::-webkit-details-marker{display:none}.line>summary:hover{background:var(--code)}.num{text-align:right}.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.inside{padding:2px 0 10px 40px}.said{color:var(--tx);white-space:pre-wrap;margin-bottom:6px}
 .keys{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px}.keys i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px}
@@ -659,7 +729,7 @@ legend = ''.join(f'<span class="lg" style="color:var(--{c})"><span class="sq {s}
                  [('o', 'ok', 'Открыт по ссылке'), ('x', 'wa', 'Открыт без ссылки'), ('m', 'er', 'Обязательный, не прочитан'), ('n', 'mu', 'Не открывался')])
 cards = ''.join(f'<div class="card">{a}<div class="big">{b}</div></div>' for a, b in [
     ('Новые токены', k(fresh)), ('Прочитано из кэша', k(tot['cache_read_input_tokens'] + sub['cache_read_input_tokens'])), ('Открыто файлов', len(per)), ('Открыто повторно', len(repeats)), ('Не прочитано обязательных', len(missed))])
-nav = ''.join(f'<button data-t="{t}">{t}{n}</button>' for t, n in [('Обзор', ''), ('Запросы', ''), ('Файлы', f' <i>{len(per)}</i>'), ('Связи', ''), ('Неоткрытые', f' <i>{len(dead)}</i>')])
+nav = ''.join(f'<button data-t="{t}">{t}{n}</button>' for t, n in [('Обзор', ''), ('Запросы', ''), ('Инструменты', ''), ('Файлы', f' <i>{len(per)}</i>'), ('Связи', ''), ('Неоткрытые', f' <i>{len(dead)}</i>')])
 js = """const w=document.getElementById('gw'),g=w.querySelector('svg'),v=g.viewBox.baseVal;let z=1;
 const fit=()=>Math.min(w.clientWidth/v.width,w.clientHeight/v.height,1.4);
 const set=n=>{z=Math.max(.25,Math.min(4,n));g.style.width=v.width*z+'px';g.style.height=v.height*z+'px'};
@@ -685,6 +755,8 @@ page = f'''<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name
 <div class="duo">{spent}{themes}</div></section>
 <section data-tab="Запросы"><p class="intro">Запросы по порядку и файлы волта, открытые для каждого. Нажмите на строку, чтобы увидеть подробности.</p>
 <div class="card">{req_html or '<div class="mu">Запросы в журнале не найдены.</div>'}</div></section>
+<section data-tab="Инструменты"><p class="intro">API-токены и стоимость, рутины и вызовы MCP за этот чат.</p>
+<div class="duo">{api_html}{price}</div>{routines}{mcp_html}</section>
 <section data-tab="Файлы"><p class="intro">Открытые файлы волта, начиная с самых затратных. Токены по файлам рассчитаны приблизительно по объёму вывода.</p>
 <div class="card"><input id="q" type="search" placeholder="Поиск по имени файла" aria-label="Поиск по имени файла"><div id="fl">{details or '<div class="mu">Обращений к файлам волта не было.</div>'}</div></div>
 <div class="card"><details><summary>Внешние источники (вне волта): {len(foreign)}</summary><div class="mu">Временные и служебные файлы не показаны.</div>{foreign_html}</details></div></section>
