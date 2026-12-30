@@ -25,8 +25,8 @@ Files that were never opened, grouped by reason:
 
 - Claude Code with mods support. Built and checked in the desktop app on macOS.
 - `python3`.
-- A vault with `PROJECT_MAP.md` in its root. The report also uses `AGENTS.md`, `system/`, `wiki/` and
-  `.claude/skills/<name>/SKILL.md` with a `## Load` section. With another layout the numbers are less useful.
+- A folder of Markdown notes with `PROJECT_MAP.md`, `CLAUDE.md` or `AGENTS.md` in its root. Any folder layout
+  works. Required-file checks need `.claude/skills/<name>/SKILL.md` with a `## Load` section.
 
 ## Install
 
@@ -57,4 +57,6 @@ The report holds the text of your prompts. Do not commit it if that matters.
 - "Missed" and "possibly missed" are estimates from links and `## Load` lists. The script does not understand
   the topic of a conversation.
 - Token counts per file are estimates from output size.
-- Reads by subagents and reads inside Python scripts are not counted.
+- Reads inside Python scripts are not counted.
+- In the topic chart, rules are what loads by itself, `.claude/` and folders named `system` or `*rules*`.
+  Everything else counts as knowledge.

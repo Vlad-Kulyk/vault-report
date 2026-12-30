@@ -7,12 +7,23 @@ const limits = atom({ plugin: 'vault-report', key: 'limits' } as const, [])
 
 const NAMES: Record<string, string> = { five_hour: 'Day', seven_day: 'Week', spend_limit: 'Spend' }
 
+// A folder counts as a vault when its root has one of the usual entry files.
+async function isVault($: EngineInterface, root: string): Promise<boolean> {
+  for (const name of ['PROJECT_MAP.md', 'CLAUDE.md', 'AGENTS.md']) {
+    if (await $.fs.exists(`${root}/${name}`)) {
+      return true
+    }
+  }
+
+  return false
+}
+
 // Rebuilds the HTML report with a local script; no model call is made.
 async function build($: EngineInterface): Promise<string | null> {
   const { transcriptPath } = await $.session.info()
   const root = await $.session.root()
 
-  if (!transcriptPath || !(await $.fs.exists(`${root}/PROJECT_MAP.md`))) {
+  if (!transcriptPath || !(await isVault($, root))) {
     return null
   }
 
@@ -86,7 +97,7 @@ export const register: Register = on => {
             if (path) {
               await show($, path)
             } else {
-              $.ui.toast('Отчёт доступен только в хранилище с PROJECT_MAP.md')
+              $.ui.toast('Отчёт доступен в папке с PROJECT_MAP.md, CLAUDE.md или AGENTS.md')
             }
           }}
         />

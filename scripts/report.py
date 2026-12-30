@@ -163,8 +163,51 @@ for line in transcript.open(errors='ignore'):
                 r = '\n'.join(x.get('text', '') for x in r if isinstance(x, dict) and x.get('type') == 'text')
             results[c.get('tool_use_id')] = r if isinstance(r, str) else ''
 
+# Subagents keep their own logs next to the session log.
+def agent_logs(log):
+    return sorted((log.parent / log.stem / 'subagents').rglob('agent-*.jsonl'))
+
+agents, agent_of, sub_usage = [], {}, {}
+for log in agent_logs(transcript):
+    try:
+        meta = json.loads(log.with_name(log.stem + '.meta.json').read_text())
+    except (OSError, ValueError):
+        meta = {}
+    agents.append((int(meta.get('spawnDepth') or 1), log, meta))
+spawned = collections.defaultdict(list)
+for _, log, meta in sorted(agents, key=lambda a: (a[0], a[1].name)):
+    parent = asked.get(meta.get('toolUseId'), -1)
+    label = meta.get('description') or meta.get('agentType') or 'без названия'
+    spawned[parent].append(label)
+    for line in log.open(errors='ignore'):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        m = d.get('message') or {}
+        if m.get('usage') and m.get('id') and m['id'] not in usage:
+            sub_usage[m['id']] = m['usage']
+        content = m.get('content')
+        if not isinstance(content, list):
+            continue
+        for c in content:
+            if c.get('type') == 'tool_use' and c['id'] not in calls:
+                calls[c['id']] = (c['name'], c.get('input') or {}, d.get('timestamp', ''))
+                order.append(c['id'])
+                asked[c['id']] = parent
+                cwds[c['id']] = d.get('cwd') or str(vault)
+                agent_of[c['id']] = label
+            elif c.get('type') == 'tool_result':
+                r = c.get('content')
+                if isinstance(r, list):
+                    r = '\n'.join(x.get('text', '') for x in r if isinstance(x, dict) and x.get('type') == 'text')
+                results.setdefault(c.get('tool_use_id'), r if isinstance(r, str) else '')
+order.sort(key=lambda cid: calls[cid][2])
+
 def tok(chars):
     return round(chars / 3.5)
+sub_file_tok = collections.Counter()
+agent_files = collections.defaultdict(set)
 other_chars = 0  # output of commands, searches and files outside the vault
 
 events, skills = [], []
@@ -176,6 +219,7 @@ for cid in order:
     out = results.get(cid, '')
     start = len(events)
     outside = []
+    before = other_chars
     if name == 'Skill':
         skills.append(inp.get('skill', ''))
         events.append((ts, f".claude/skills/{inp.get('skill','')}/SKILL.md", 'Skill', 'Запуск скилла', 0))
@@ -207,6 +251,13 @@ for cid in order:
     for e in events[start:]:
         if e[2] in ('Read', 'команда', 'Skill') and e[1] in fileset:
             by_prompt[asked[cid]][e[1]] = by_prompt[asked[cid]].get(e[1], 0) + (e[4] or 0)
+    if cid in agent_of:
+        other_chars = before  # it never entered the main conversation
+        for i in range(start, len(events)):
+            ts, p, how, note, t = events[i]
+            sub_file_tok[p] += t or 0
+            agent_files[cid].add(p)
+            events[i] = (ts, p, how, f'субагент «{agent_of[cid]}»: {note}', t)
 
 def local(ts):
     try:
@@ -269,7 +320,12 @@ tot = collections.Counter()
 for u in usage.values():
     for k in ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'):
         tot[k] += u.get(k, 0) or 0
-fresh = tot['input_tokens'] + tot['output_tokens'] + tot['cache_creation_input_tokens']
+sub = collections.Counter()
+for u in sub_usage.values():
+    for k_ in ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'):
+        sub[k_] += u.get(k_, 0) or 0
+sub_fresh = sub['input_tokens'] + sub['output_tokens'] + sub['cache_creation_input_tokens']
+fresh = tot['input_tokens'] + tot['output_tokens'] + tot['cache_creation_input_tokens'] + sub_fresh
 repeats = {p: v for p, v in per.items() if len(v) > 1}
 file_tok = {p: sum(x[3] for x in v) for p, v in per.items()}
 def k(n):
@@ -303,9 +359,13 @@ def folder_of(p):
     parts = p.split('/')
     if len(parts) == 1:
         return 'Корневая папка'
-    if parts[0] in ('system', 'wiki', '.claude'):
+    if len(subfolders[parts[0]]) > 1 or parts[0] == '.claude':
         return '/'.join(parts[:2]) if len(parts) > 2 else parts[0] + ' (файлы)'
     return parts[0]
+subfolders = collections.defaultdict(set)
+for f in files:
+    if f.count('/') > 1:
+        subfolders[f.split('/')[0]].add(f.split('/')[1])
 folders = collections.defaultdict(list)
 for f in files:
     folders[folder_of(f)].append(f)
@@ -313,6 +373,10 @@ for f in files:
 # Cache reads are some 98% of all tokens, so they stay out of the ring to keep the rest visible.
 PARTS = [('cache_creation_input_tokens', 'var(--ac)', 'Записано в кэш'), ('output_tokens', 'var(--pu)', 'Ответы модели'),
          ('input_tokens', 'var(--wa)', 'Входные данные без кэша')]
+values = {key: tot[key] for key, _, _ in PARTS}
+if sub_fresh:
+    PARTS.append(('agents', 'var(--ok)', 'Субагенты'))
+    values['agents'] = sub_fresh
 def full(n):
     return f'{n:,}'.replace(',', ' ')
 def percent(n):
@@ -320,30 +384,38 @@ def percent(n):
     return '<1%' if 0 < share < 1 else f'{share:.0f}%'
 at, stops = 0, []
 for key, colour, _ in PARTS:
-    end = at + tot[key] * 100 / (fresh or 1)
+    end = at + values[key] * 100 / (fresh or 1)
     stops.append(f'{colour} {at:.3f}% {end:.3f}%')
     at = end
-keys = ''.join(f'<div><span class="sq" style="background:{colour}"></span> {name}: {percent(tot[key])} · {full(tot[key])}</div>' for key, colour, name in PARTS)
+keys = ''.join(f'<div><span class="sq" style="background:{colour}"></span> {name}: {percent(values[key])} · {full(values[key])}</div>' for key, colour, name in PARTS)
 spent = (f'<div class="card"><h2>Расход токенов</h2><div class="pie"><div class="ring" role="img" aria-label="Новые токены по видам" '
          f'style="background:conic-gradient({",".join(stops)})"><b>{k(fresh)}</b></div><div>{keys}</div></div>'
-         f'<div class="mu">Дополнительно прочитано из кэша повторно: {full(tot["cache_read_input_tokens"])}.</div></div>')
+         f'<div class="mu">Дополнительно прочитано из кэша повторно: {full(tot["cache_read_input_tokens"] + sub["cache_read_input_tokens"])}.</div></div>')
 
 # Where the new tokens went. Only the total and the answers are exact, the rest comes from text size.
 def size_tok(f):
     return tok(len((vault / f).read_text(errors='ignore'))) if (vault / f).is_file() else 0
-RULES = ('CLAUDE.md', 'AGENTS.md', 'PROJECT_MAP.md', 'system/', '.claude/')
+# Rules: what loads by itself, skills, and any folder named like rules. The rest is knowledge.
+def is_rule(p):
+    parts = p.split('/')
+    return (p in auto or p in ('CLAUDE.md', 'AGENTS.md', 'PROJECT_MAP.md') or parts[0] == '.claude'
+            or any(x.lower() == 'system' or 'rules' in x.lower() for x in parts[:-1]))
 used = collections.Counter()
 for p, t in file_tok.items():
-    used['extra' if kind(p) == 'x' else 'rules' if p.startswith(RULES) else 'notes'] += t
+    t -= sub_file_tok[p]
+    used['extra' if kind(p) == 'x' else 'rules' if is_rule(p) else 'notes'] += t
 # Loaded by the app itself, so they are not among the reads.
 loaded = (auto | {'CLAUDE.md'}) if reads else set()
 loaded |= {f'.claude/skills/{s}/SKILL.md' for s in skills}
 used['rules'] += sum(size_tok(f) for f in loaded if f in fileset)
 used['code'] = tok(other_chars)
 used['answers'] = tot['output_tokens']
+used['agents'] = sub_fresh
 used['rest'] = max(0, fresh - sum(used.values()))
 PARTS = [('rules', 'var(--ac)', 'Правила и карты'), ('notes', '#ff6fae', 'Знания'), ('code', 'var(--ok)', 'Код и тесты'),
          ('answers', 'var(--pu)', 'Ответы модели'), ('extra', 'var(--wa)', 'Файлы без ссылок'), ('rest', 'var(--no)', 'Прочее')]
+if sub_fresh:
+    PARTS.insert(-1, ('agents', '#4ee0d6', 'Субагенты'))
 base = sum(used.values()) or 1
 exact = {key: used[key] * 100 / base for key, _, _ in PARTS}
 share = {key: int(v) for key, v in exact.items()}
@@ -387,6 +459,7 @@ graph += '</svg>'
 tags = {'o': ('ok', 'По ссылке'), 'x': ('wa', 'Без ссылки'), 'm': ('er', 'Не прочитан')}
 def tag(s):
     return f'<span class="tag {tags[s][0]}">{tags[s][1]}</span>'
+by_subagent = set().union(*agent_files.values())
 def name_and_folder(p):
     parts = p.split('/')
     if p.startswith('.claude/skills/'):
@@ -394,7 +467,8 @@ def name_and_folder(p):
     return parts[-1], '/'.join(parts[:-1]) or 'Корневая папка'
 def file_row(p, count, tokens, status_key, inside):
     name, folder = name_and_folder(p)
-    return (f'<details class="line" data-f="{esc(p.lower())}"><summary class="t-files"><span>{esc(name)}</span><span class="mu">{esc(folder)}</span>'
+    mark = ' <span class="tag mu">субагент</span>' if p in by_subagent else ''
+    return (f'<details class="line" data-f="{esc(p.lower())}"><summary class="t-files"><span>{esc(name)}{mark}</span><span class="mu">{esc(folder)}</span>'
             f'<span class="num">{count}</span><span class="num">{tokens}</span><span>{tag(status_key)}</span></summary><div class="inside mu">{inside}</div></details>')
 details = ''
 for p, v in sorted(per.items(), key=lambda kv: -file_tok[kv[0]]):
@@ -408,7 +482,8 @@ if details:
 first_tool = next((e[1] for e in reads), None)
 commits = [calls[c][1].get('command', '') for c in order if calls[c][0] == 'Bash' and re.search(r'\bgit\b[^\n;&|]*\b(commit|push|merge)\b', calls[c][1].get('command', ''))]
 edits = sum(1 for c in order if calls[c][0] in ('Edit', 'Write'))
-checks = [('PROJECT_MAP.md загружен в начале сессии', 'да' if 'PROJECT_MAP.md' in auto or 'PROJECT_MAP.md' in per else 'нет'),
+checks = [('PROJECT_MAP.md загружен в начале сессии', 'да' if 'PROJECT_MAP.md' in auto or 'PROJECT_MAP.md' in per else 'нет')] if 'PROJECT_MAP.md' in fileset else []
+checks += [('Запущено субагентов', str(len(agents))),
           ('Изменения файлов (без учёта команд)', str(edits)),
           ('Команды Git: commit, push, merge', str(len(commits)))]
 order_html = ''.join(f'<div class="row" style="grid-template-columns:minmax(0,1fr) 100px"><span>{esc(a)}</span><span>{esc(b)}</span></div>' for a, b in checks)
@@ -430,6 +505,26 @@ for log in logs:
             if typed:
                 ran.add(typed[0])
                 everywhere.add(f'.claude/skills/{typed[0]}/SKILL.md')
+                continue
+            for c in (d.get('message') or {}).get('content') or []:
+                if not isinstance(c, dict) or c.get('type') != 'tool_use':
+                    continue
+                inp = c.get('input') or {}
+                if c.get('name') == 'Read':
+                    everywhere.add(os.path.relpath(str(inp.get('file_path', vault)), vault))
+                elif c.get('name') == 'Skill':
+                    ran.add(inp.get('skill', ''))
+                    everywhere.add(f".claude/skills/{inp.get('skill', '')}/SKILL.md")
+                elif c.get('name') == 'Bash':
+                    everywhere.update(reads_in(inp.get('command', ''), d.get('cwd'))[0])
+for log in (a for main_log in logs for a in agent_logs(main_log)):
+    with log.open(errors='ignore') as fh:
+        for line in fh:
+            if '"tool_use"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
                 continue
             for c in (d.get('message') or {}).get('content') or []:
                 if not isinstance(c, dict) or c.get('type') != 'tool_use':
@@ -485,7 +580,7 @@ def reason(f):
     later = [n for n in all_skills if f in loads[n] and n not in ran]
     if later:
         return 'skip', f'Нужен скиллу {later[0]}, который не запускался'
-    if f.startswith('system/prompts/'):
+    if 'prompts' in f.split('/')[:-1]:
         return 'skip', 'Шаблон запроса для ручной вставки'
     return 'skip', 'Читается только по соответствующей теме'
 
@@ -532,6 +627,8 @@ for i, (ts, said) in enumerate(prompts):
     body = ''.join(f'<div><code>{esc(p)}</code> ~{k(t)} {tag(kind(p))}</div>' for p, t in got.items()) or '<div>Файлы волта не открывались.</div>'
     if n_out:
         body += f'<div>Внешних источников: {n_out}</div>'
+    if spawned.get(i):
+        body += f'<div>Субагенты: {esc("; ".join(spawned[i]))}</div>'
     req_html += (f'<details class="line"><summary class="t-req"><span class="num">{i + 1}</span><span class="mu">{local(ts)}</span><span class="one">{esc(brief)}</span>'
                  f'<span class="num {"ok" if got else "mu"}">{len(got)}</span></summary><div class="inside mu"><div class="said">{esc(said)}</div>{body}</div></details>')
 if req_html:
@@ -561,7 +658,7 @@ details.card>summary{font-size:14px}
 legend = ''.join(f'<span class="lg" style="color:var(--{c})"><span class="sq {s}"></span>{t}</span>' for s, c, t in
                  [('o', 'ok', 'Открыт по ссылке'), ('x', 'wa', 'Открыт без ссылки'), ('m', 'er', 'Обязательный, не прочитан'), ('n', 'mu', 'Не открывался')])
 cards = ''.join(f'<div class="card">{a}<div class="big">{b}</div></div>' for a, b in [
-    ('Новые токены', k(fresh)), ('Прочитано из кэша', k(tot['cache_read_input_tokens'])), ('Открыто файлов', len(per)), ('Открыто повторно', len(repeats)), ('Не прочитано обязательных', len(missed))])
+    ('Новые токены', k(fresh)), ('Прочитано из кэша', k(tot['cache_read_input_tokens'] + sub['cache_read_input_tokens'])), ('Открыто файлов', len(per)), ('Открыто повторно', len(repeats)), ('Не прочитано обязательных', len(missed))])
 nav = ''.join(f'<button data-t="{t}">{t}{n}</button>' for t, n in [('Обзор', ''), ('Запросы', ''), ('Файлы', f' <i>{len(per)}</i>'), ('Связи', ''), ('Неоткрытые', f' <i>{len(dead)}</i>')])
 js = """const w=document.getElementById('gw'),g=w.querySelector('svg'),v=g.viewBox.baseVal;let z=1;
 const fit=()=>Math.min(w.clientWidth/v.width,w.clientHeight/v.height,1.4);
@@ -579,7 +676,7 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.
 document.getElementById('q').oninput=e=>{const q=e.target.value.toLowerCase();document.querySelectorAll('#fl>.line').forEach(r=>r.hidden=!r.dataset.f.includes(q))};
 show('Обзор');"""
 page = f'''<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Отчёт по волту {sid}</title><style>{css}</style></head><body><main>
-<header><h1>Отчёт по волту</h1><div class="mu">Сессия {sid} от {day}. Сформирован {datetime.datetime.now():%d.%m %H:%M}. Действия субагентов не учитываются.</div></header>
+<header><h1>Отчёт по волту</h1><div class="mu">Сессия {sid} от {day}. Сформирован {datetime.datetime.now():%d.%m %H:%M}.</div></header>
 <nav>{nav}</nav>
 <section data-tab="Обзор"><p class="intro">Главные итоги сессии: что прочитано, что пропущено и сколько израсходовано токенов.</p>
 <div class="card" style="border-color:var(--wa)"><b>Итог.</b> {esc('. '.join(summary))}.</div><div class="cards">{cards}</div>
