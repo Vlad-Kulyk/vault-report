@@ -19,11 +19,15 @@ async function isVault($: EngineInterface, root: string): Promise<boolean> {
 }
 
 // Rebuilds the HTML report with a local script; no model call is made.
-async function build($: EngineInterface): Promise<string | null> {
+// The report holds the person's prompts, so on its own it is written only where PROJECT_MAP.md is:
+// CLAUDE.md alone is common in code projects, and there it takes a press of the button.
+async function build($: EngineInterface, isAsked = false): Promise<string | null> {
   const { transcriptPath } = await $.session.info()
   const root = await $.session.root()
 
-  if (!transcriptPath || !(await isVault($, root))) {
+  const isAllowed = isAsked ? await isVault($, root) : await $.fs.exists(`${root}/PROJECT_MAP.md`)
+
+  if (!transcriptPath || !isAllowed) {
     return null
   }
 
@@ -92,7 +96,7 @@ export const register: Register = on => {
           key="report"
           label="Vault report"
           onPress={async () => {
-            const path = await build($)
+            const path = await build($, true)
 
             if (path) {
               await show($, path)

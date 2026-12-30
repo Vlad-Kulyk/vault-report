@@ -47,7 +47,8 @@ with `gimeshli-a/vault-report`, then Add plugin.
 
 ## What it writes
 
-- `materials/reports/session-<id>.html` in your vault, rebuilt after each reply.
+- `materials/reports/session-<id>.html` in your vault. With `PROJECT_MAP.md` it is rebuilt after each reply; in a
+  folder that has only `CLAUDE.md` or `AGENTS.md` it is written only when you press the button.
 - It deletes its own reports whose session log no longer exists.
 
 The report holds the text of your prompts. Do not commit it if that matters.
