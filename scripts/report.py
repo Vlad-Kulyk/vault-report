@@ -267,9 +267,9 @@ extra = [p for p in per if kind(p) == 'x']
 top = max(file_tok, key=file_tok.get) if file_tok else None
 summary = []
 summary.append(f'Пропущено: {len(missed)}' + (f' ({", ".join(missed[:3])})' if missed else ''))
-summary.append(f'Без ссылки открыто: {len(extra)}')
+summary.append(f'Открыто без ссылки: {len(extra)}')
 if top:
-    summary.append(f'дороже всего {top}: ~{k(file_tok[top])}')
+    summary.append(f'больше всего токенов: {top}, ~{k(file_tok[top])}')
 if not skills:
     summary.append('скиллы не запускались, пропуски по ## Load не проверялись')
 
@@ -328,7 +328,7 @@ commits = [calls[c][1].get('command', '') for c in order if calls[c][0] == 'Bash
 edits = sum(1 for c in order if calls[c][0] in ('Edit', 'Write'))
 checks = [('PROJECT_MAP.md доступен в начале', 'да' if 'PROJECT_MAP.md' in auto or 'PROJECT_MAP.md' in per else 'нет'),
           ('Правки через Edit/Write (команды не считаются)', str(edits)),
-          ('Команды с commit, push или merge (проверьте, просили ли вы)', str(len(commits)))]
+          ('Команды commit, push, merge', str(len(commits)))]
 order_html = ''.join(f'<div class="row" style="grid-template-columns:minmax(0,1fr) 100px"><span>{esc(a)}</span><span>{esc(b)}</span></div>' for a, b in checks)
 
 # "Never opened" across the sessions still on disk.
@@ -394,18 +394,18 @@ def reason(f):
     near = [g for g in files if g not in CATALOGS and g not in dead and not g.endswith('/SKILL.md')
             and len(refs(g)) <= 15 and not re.search(r'(?i)(index|changelog|log|hot)\.md$', g) and f in refs(g)]
     if near:
-        return 'maybe', f'ссылка есть в {short(near[0])}, эту заметку читали, а дальше не пошли'
+        return 'maybe', f'ссылка есть в {short(near[0])}, эта заметка открывалась'
     later = [n for n in all_skills if f in loads[n] and n not in ran]
     if later:
         return 'skip', f'нужен скиллу {later[0]}, а он не запускался'
     if f.startswith('system/prompts/'):
-        return 'skip', 'шаблон запроса, его вставляете вы'
+        return 'skip', 'шаблон запроса для ручной вставки'
     return 'skip', 'открывается только по своей теме, явного требования прочитать нет'
 
-GROUPS = [('miss', 'er', 'Пропустил', 'по правилам должен был прочитать'),
-          ('maybe', 'wa', 'Возможно пропустил', 'стоит проверить по теме'),
-          ('orphan', 'pu', 'Не найти', 'проблема волта: нет ссылок'),
-          ('skip', 'mu', 'Не нужно было', 'повода читать не было')]
+GROUPS = [('miss', 'er', 'Пропущено', 'по правилам должен был прочитать'),
+          ('maybe', 'wa', 'Возможно, пропущено', 'стоит проверить по теме'),
+          ('orphan', 'pu', 'Нет ссылок', 'на файл нет ссылок'),
+          ('skip', 'mu', 'Не требовались', 'повода читать не было')]
 grouped = collections.defaultdict(list)
 for f in dead:
     g, why_text = reason(f)
@@ -452,7 +452,7 @@ details.card>summary{font-size:14px}
 legend = ''.join(f'<span class="lg" style="color:var(--{c})"><span class="sq {s}"></span>{t}</span>' for s, c, t in
                  [('o', 'ok', 'открыт по ссылке'), ('x', 'wa', 'открыт без ссылки'), ('m', 'er', 'пропущен'), ('n', 'mu', 'не открывался')])
 cards = ''.join(f'<div class="card">{a}<div class="big">{b}</div></div>' for a, b in [
-    ('Токены новые', k(fresh)), ('Из кэша', k(tot['cache_read_input_tokens'])), ('Файлов открыто', len(per)), ('Повторно', len(repeats)), ('Пропущено', len(missed))])
+    ('Новые токены', k(fresh)), ('Из кэша', k(tot['cache_read_input_tokens'])), ('Файлов открыто', len(per)), ('Открыто повторно', len(repeats)), ('Пропущено', len(missed))])
 nav = ''.join(f'<button data-t="{t}">{t}{n}</button>' for t, n in [('Обзор', ''), ('Запросы', ''), ('Файлы', f' <i>{len(per)}</i>'), ('Граф', ''), ('Не открытые', f' <i>{len(dead)}</i>')])
 js = """const w=document.getElementById('gw'),g=w.querySelector('svg'),v=g.viewBox.baseVal;let z=1;
 const fit=()=>Math.min(w.clientWidth/v.width,w.clientHeight/v.height,1.4);
@@ -464,25 +464,25 @@ const nodes=[...g.querySelectorAll('g[data-i]')],lines=[...g.querySelectorAll('l
 g.onclick=e=>{if(moved)return;const n=e.target.closest('g[data-i]'),i=n&&n.dataset.i,near=new Set([i]);
 lines.forEach(l=>{const on=n&&(l.dataset.a===i||l.dataset.b===i);if(on){near.add(l.dataset.a);near.add(l.dataset.b)}l.classList.toggle('hi',!!on);l.classList.toggle('dim',!!n&&!on)});
 nodes.forEach(m=>m.classList.toggle('dim',!!n&&!near.has(m.dataset.i)))};
-const tabs={'Обзор':['Итог','Карта волта','Соблюдение порядка'],'Запросы':['По запросам'],'Файлы':['Файлы волта','Повторные','Сторонние'],'Граф':['Граф маршрута'],'Не открытые':['Не открывались']};
+const tabs={'Обзор':['Итог','Карта волта','Проверки'],'Запросы':['По запросам'],'Файлы':['Файлы волта','Повторные','Сторонние'],'Граф':['Граф маршрута'],'Не открытые':['Не открывались']};
 const main=document.querySelector('main');let cur='Обзор';const parts=[...main.children].filter(e=>!e.matches('header,nav,script'));
-for(const el of parts){const h=el.querySelector(':scope>h2');const name=h?h.textContent:el.textContent.trim().startsWith('Итог')?'Итог':el.classList.contains('cards')&&el.querySelector('h2')===null&&el.textContent.includes('Токены')?'Итог':null;
+for(const el of parts){const h=el.querySelector(':scope>h2');const name=h?h.textContent:el.textContent.trim().startsWith('Итог')?'Итог':el.classList.contains('cards')&&el.querySelector('h2')===null&&el.textContent.includes('Новые токены')?'Итог':null;
 if(name){const t=Object.keys(tabs).find(k=>tabs[k].some(p=>name.startsWith(p)));if(t)cur=t}el.dataset.tab=cur}
 const show=t=>{parts.forEach(e=>e.hidden=e.dataset.tab!==t);document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));if(t==='Граф')set(Math.min(1.2,w.clientWidth/v.width))};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
 document.getElementById('q').oninput=e=>{const q=e.target.value.toLowerCase();document.querySelectorAll('#fl>.row').forEach(r=>r.hidden=!r.querySelector('code').textContent.toLowerCase().includes(q))};
 show('Обзор');"""
 page = f'''<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Отчёт по волту {sid}</title><style>{css}</style></head><body><main>
-<header><h1>Где Claude смотрел по волту</h1><div class="mu">Сессия {sid}, начата {day}. Собран {datetime.datetime.now():%d.%m %H:%M}. Субагенты не учитываются.</div></header>
+<header><h1>Отчёт по волту</h1><div class="mu">Сессия {sid}, начата {day}. Собран {datetime.datetime.now():%d.%m %H:%M}. Субагенты не учитываются.</div></header>
 <nav>{nav}</nav>
 <div class="card" style="border-color:var(--wa)"><b>Итог.</b> {esc('. '.join(summary))}.</div><div class="cards">{cards}</div>
 <div class="card"><h2>Карта волта</h2>{vault_map}<div>{legend}</div></div>
-<div class="card"><h2>Граф маршрута</h2><div class="zb"><button data-z="0.8">− отдалить</button><button data-z="1.25">+ приблизить</button><button data-z="0">вся схема</button></div><div id="gw">{graph}</div><div class="mu">Числа — порядок первого открытия, показаны первые 60. Размер точки — примерные токены. Линия: в раннем файле есть ссылка на этот, это предположение о переходе. Клик по точке подсвечивает её связи, клик мимо сбрасывает.</div></div>
+<div class="card"><h2>Граф маршрута</h2><div class="zb"><button data-z="0.8">− отдалить</button><button data-z="1.25">+ приблизить</button><button data-z="0">вся схема</button></div><div id="gw">{graph}</div><div class="mu">Числа — порядок первого открытия, показаны первые 60. Размер точки — примерные токены. Линия: в раннем файле есть ссылка на этот, это предположение о переходе. Нажмите на точку, чтобы увидеть её связи; нажмите мимо, чтобы сбросить.</div></div>
 <div class="card"><h2>По запросам</h2>{req_html or '<div class="mu">Запросы в логе не найдены.</div>'}</div>
 <div class="card"><h2>Файлы волта подробно</h2><input id="q" type="search" placeholder="поиск по имени файла" aria-label="поиск по имени файла"><div id="fl">{details or '<div class="mu">Файлы волта не читались.</div>'}</div></div>
 <div class="card"><h2>Сторонние файлы (не из волта): {len(foreign)}</h2><div class="mu">Без временных и служебных файлов.</div><details><summary>показать</summary>{foreign_html}</details></div>
 <div class="card"><h2>Повторные чтения и токены</h2>{bars}<div class="mu">Токены по файлам — оценка по объёму вывода. «Новые» и «из кэша» — точные, из лога.</div></div>
-<div class="card"><h2>Соблюдение порядка</h2>{order_html}</div>
+<div class="card"><h2>Проверки</h2>{order_html}</div>
 <div class="card"><h2>Не открывались ни разу: {len(dead)} из {len(files)} файлов</h2><div class="mu">По сохранённым логам этого проекта ({len(logs)} шт.). Причина определяется по ссылкам и ## Load, тему разговора отчёт не понимает.</div></div>{dead_html}
 </main><script>{js}</script></body></html>'''
 
