@@ -387,16 +387,23 @@ graph += '</svg>'
 tags = {'o': ('ok', 'По ссылке'), 'x': ('wa', 'Без ссылки'), 'm': ('er', 'Не прочитан')}
 def tag(s):
     return f'<span class="tag {tags[s][0]}">{tags[s][1]}</span>'
+def name_and_folder(p):
+    parts = p.split('/')
+    if p.startswith('.claude/skills/'):
+        return '/'.join(parts[2:]), '.claude/skills'
+    return parts[-1], '/'.join(parts[:-1]) or 'Корневая папка'
+def file_row(p, count, tokens, status_key, inside):
+    name, folder = name_and_folder(p)
+    return (f'<details class="line" data-f="{esc(p.lower())}"><summary class="t-files"><span>{esc(name)}</span><span class="mu">{esc(folder)}</span>'
+            f'<span class="num">{count}</span><span class="num">{tokens}</span><span>{tag(status_key)}</span></summary><div class="inside mu">{inside}</div></details>')
 details = ''
 for p, v in sorted(per.items(), key=lambda kv: -file_tok[kv[0]]):
     rows = ''.join(f'<div>{local(ts)} · { {"Read": "Чтение", "команда": "Команда", "Skill": "Скилл"}.get(how, how) } · {esc(note)} · ~{k(t)}</div>' for ts, how, note, t in v)
-    details += f'<details class="row" style="display:block"><summary><code>{esc(p)}</code> · обращений: {len(v)} · ~{k(file_tok[p])} {tag(kind(p))}</summary><div class="mu" style="margin:6px 0 0 16px"><div>Основание: {esc(why(p))}</div>{rows}</div></details>'
+    details += file_row(p, len(v), '~' + k(file_tok[p]), kind(p), f'<div>Основание: {esc(why(p))}</div>{rows}')
 for p in missed:
-    details += f'<div class="row" style="display:block"><code>{esc(p)}</code> {tag("m")} <span class="mu">{esc(required[p])}</span></div>'
-peak = max(file_tok.values(), default=1) or 1
-bars = ''.join(
-    f'<div class="row" style="grid-template-columns:240px minmax(0,1fr) 120px"><span>{esc(Path(p).name)}</span><span><span class="bar" style="width:{max(1, file_tok[p]*100//peak)}%"></span></span><span>обращений: {len(per[p])}, ~{k(file_tok[p])}</span></div>'
-    for p in sorted(per, key=lambda p: -file_tok[p])[:15])
+    details += file_row(p, 0, '—', 'm', f'<div>Основание: {esc(required[p])}</div>')
+if details:
+    details = '<div class="t-files th"><span>Файл</span><span>Папка</span><span class="num">Обращений</span><span class="num">Токены</span><span>Статус</span></div>' + details
 
 first_tool = next((e[1] for e in reads), None)
 commits = [calls[c][1].get('command', '') for c in order if calls[c][0] == 'Bash' and re.search(r'\bgit\b[^\n;&|]*\b(commit|push|merge)\b', calls[c][1].get('command', ''))]
@@ -521,11 +528,14 @@ req_html = ''
 for i, (ts, said) in enumerate(prompts):
     got = by_prompt.get(i, {})
     n_out = by_prompt_out.get(i, 0)
-    short = said if len(said) <= 110 else said[:110] + '…'
+    brief = said if len(said) <= 70 else said[:70] + '…'
     body = ''.join(f'<div><code>{esc(p)}</code> ~{k(t)} {tag(kind(p))}</div>' for p, t in got.items()) or '<div>Файлы волта не открывались.</div>'
     if n_out:
         body += f'<div>Внешних источников: {n_out}</div>'
-    req_html += f'<details class="row" style="display:block"><summary>{local(ts)} · {esc(short)} <b class="{"ok" if got else "mu"}">· файлов волта: {len(got)}</b></summary><div class="mu" style="margin:6px 0 0 16px">{body}</div></details>'
+    req_html += (f'<details class="line"><summary class="t-req"><span class="num">{i + 1}</span><span class="mu">{local(ts)}</span><span class="one">{esc(brief)}</span>'
+                 f'<span class="num {"ok" if got else "mu"}">{len(got)}</span></summary><div class="inside mu"><div class="said">{esc(said)}</div>{body}</div></details>')
+if req_html:
+    req_html = '<div class="t-req th"><span class="num">№</span><span>Время</span><span>Запрос</span><span class="num">Файлов</span></div>' + req_html
 foreign_html = ''.join(f'<div class="row" style="grid-template-columns:minmax(0,1fr) 60px"><code>{esc(o)}</code><span>{n}</span></div>' for o, n in foreign.items()) or '<div class="mu">Внешние источники не использовались.</div>'
 
 sid = transcript.stem[:8]
@@ -539,6 +549,10 @@ input[type=search]{font:inherit;width:100%;box-sizing:border-box;background:var(
 .bar{display:block;height:10px;background:var(--ac);border-radius:3px}.sq{display:inline-block;width:13px;height:13px;margin:0 4px 4px 0;border-radius:4px;vertical-align:middle;background:var(--idle)}.sq.o{background:var(--ok)}.sq.x{background:var(--wa)}.sq.m{background:var(--er)}.sq.n{background:var(--idle)}
 .pie{display:flex;gap:32px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.ring{width:160px;height:160px;border-radius:50%;display:grid;place-items:center;position:relative}.ring::before{content:"";position:absolute;inset:24px;border-radius:50%;background:var(--card)}.ring b{position:relative;font-size:20px}
 .dir{border-top:1px solid var(--ln);padding:6px 0}.dir>summary{font-weight:700}.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;padding:3px 0 3px 18px;overflow-wrap:anywhere}
+.intro{color:var(--mu);margin:14px 0 0}.duo{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px;margin-top:12px}.duo .card{margin:0}.duo .pie{flex-direction:column;align-items:flex-start;gap:14px}.duo .ring{align-self:center}
+.t-files,.t-req{display:grid;gap:10px;align-items:center;padding:7px 0}.t-files{grid-template-columns:minmax(0,1.3fr) minmax(0,1.5fr) 80px 64px 104px}.t-req{grid-template-columns:30px 96px minmax(0,1fr) 60px}
+.th{color:var(--mu);font-size:12px}.line{border-top:1px solid var(--ln)}.line>summary{list-style:none;overflow-wrap:anywhere}.line>summary::-webkit-details-marker{display:none}.line>summary:hover{background:var(--code)}.num{text-align:right}.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.inside{padding:2px 0 10px 40px}.said{color:var(--tx);white-space:pre-wrap;margin-bottom:6px}
+.keys{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px}.keys i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px}
 header{padding-bottom:4px}[hidden]{display:none!important}
 nav{position:sticky;top:0;z-index:2;display:flex;gap:4px;flex-wrap:wrap;background:var(--bg);border-bottom:1px solid var(--ln);padding:10px 0 0;margin-top:8px}
 nav button{font:inherit;background:none;border:0;border-bottom:3px solid transparent;color:var(--mu);padding:6px 14px;cursor:pointer}nav button.on{color:var(--tx);border-bottom-color:var(--ac);font-weight:700}nav i{font-style:normal;background:var(--code);border-radius:10px;padding:0 7px;margin-left:4px;font-size:11px}
@@ -559,28 +573,28 @@ const nodes=[...g.querySelectorAll('g[data-i]')],lines=[...g.querySelectorAll('l
 g.onclick=e=>{if(moved)return;const n=e.target.closest('g[data-i]'),i=n&&n.dataset.i,near=new Set([i]);
 lines.forEach(l=>{const on=n&&(l.dataset.a===i||l.dataset.b===i);if(on){near.add(l.dataset.a);near.add(l.dataset.b)}l.classList.toggle('hi',!!on);l.classList.toggle('dim',!!n&&!on)});
 nodes.forEach(m=>m.classList.toggle('dim',!!n&&!near.has(m.dataset.i)))};
-const tabs={'Обзор':['Итог','Карта волта','Расход токенов','Распределение по темам','Проверки'],'Запросы':['Файлы по запросам'],'Файлы':['Обращения к файлам','Самые затратные','Внешние источники'],'Связи':['Связи между файлами'],'Неоткрытые':['Неоткрытые файлы']};
-const main=document.querySelector('main');let cur='Обзор';const parts=[...main.children].filter(e=>!e.matches('header,nav,script'));
-for(const el of parts){const h=el.querySelector(':scope>h2');const name=h?h.textContent:el.textContent.trim().startsWith('Итог')?'Итог':el.classList.contains('cards')&&el.querySelector('h2')===null&&el.textContent.includes('Новые токены')?'Итог':null;
-if(name){const t=Object.keys(tabs).find(k=>tabs[k].some(p=>name.startsWith(p)));if(t)cur=t}el.dataset.tab=cur}
+const parts=[...document.querySelectorAll('main>section')];
 const show=t=>{parts.forEach(e=>e.hidden=e.dataset.tab!==t);document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));if(t==='Связи')set(Math.min(1.2,w.clientWidth/v.width))};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
-document.getElementById('q').oninput=e=>{const q=e.target.value.toLowerCase();document.querySelectorAll('#fl>.row').forEach(r=>r.hidden=!r.querySelector('code').textContent.toLowerCase().includes(q))};
+document.getElementById('q').oninput=e=>{const q=e.target.value.toLowerCase();document.querySelectorAll('#fl>.line').forEach(r=>r.hidden=!r.dataset.f.includes(q))};
 show('Обзор');"""
 page = f'''<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Отчёт по волту {sid}</title><style>{css}</style></head><body><main>
 <header><h1>Отчёт по волту</h1><div class="mu">Сессия {sid} от {day}. Сформирован {datetime.datetime.now():%d.%m %H:%M}. Действия субагентов не учитываются.</div></header>
 <nav>{nav}</nav>
+<section data-tab="Обзор"><p class="intro">Главные итоги сессии: что прочитано, что пропущено и сколько израсходовано токенов.</p>
 <div class="card" style="border-color:var(--wa)"><b>Итог.</b> {esc('. '.join(summary))}.</div><div class="cards">{cards}</div>
-<div class="card"><h2>Карта волта</h2>{vault_map}<div>{legend}</div></div>
-{spent}
-{themes}
-<div class="card"><h2>Связи между файлами</h2><div class="zb"><button data-z="0.8">− Уменьшить</button><button data-z="1.25">+ Увеличить</button><button data-z="0">Вся схема</button></div><div id="gw">{graph}</div><div class="mu">Номер показывает порядок первого открытия, отображаются первые 60 файлов. Размер точки соответствует примерному числу токенов. Линия означает, что в открытом ранее файле есть ссылка на следующий; сам переход является предположением. Нажмите на точку, чтобы выделить её связи, или на свободное место, чтобы снять выделение.</div></div>
-<div class="card"><h2>Файлы по запросам</h2>{req_html or '<div class="mu">Запросы в журнале не найдены.</div>'}</div>
-<div class="card"><h2>Обращения к файлам волта</h2><input id="q" type="search" placeholder="Поиск по имени файла" aria-label="Поиск по имени файла"><div id="fl">{details or '<div class="mu">Обращений к файлам волта не было.</div>'}</div></div>
-<div class="card"><h2>Внешние источники (вне волта): {len(foreign)}</h2><div class="mu">Временные и служебные файлы не показаны.</div><details><summary>Показать список</summary>{foreign_html}</details></div>
-<div class="card"><h2>Самые затратные файлы</h2>{bars}<div class="mu">Токены по файлам рассчитаны приблизительно по объёму вывода. Общие значения новых и кэшированных токенов точные, из журнала сессии.</div></div>
 <div class="card"><h2>Проверки</h2>{order_html}</div>
-<div class="card"><h2>Неоткрытые файлы: {len(dead)} из {len(files)}</h2><div class="mu">Учтены сохранённые журналы проекта: {len(logs)}. Причина определяется по ссылкам и разделам ## Load; содержание диалога не анализируется.</div></div>{dead_html}
+<div class="duo">{spent}{themes}</div>
+<div class="card"><h2>Карта волта</h2>{vault_map}<div>{legend}</div></div></section>
+<section data-tab="Запросы"><p class="intro">Запросы по порядку и файлы волта, открытые для каждого. Нажмите на строку, чтобы увидеть подробности.</p>
+<div class="card">{req_html or '<div class="mu">Запросы в журнале не найдены.</div>'}</div></section>
+<section data-tab="Файлы"><p class="intro">Открытые файлы волта, начиная с самых затратных. Токены по файлам рассчитаны приблизительно по объёму вывода.</p>
+<div class="card"><input id="q" type="search" placeholder="Поиск по имени файла" aria-label="Поиск по имени файла"><div id="fl">{details or '<div class="mu">Обращений к файлам волта не было.</div>'}</div></div>
+<div class="card"><details><summary>Внешние источники (вне волта): {len(foreign)}</summary><div class="mu">Временные и служебные файлы не показаны.</div>{foreign_html}</details></div></section>
+<section data-tab="Связи"><p class="intro">Порядок, в котором открывались файлы, и ссылки между ними.</p>
+<div class="card"><div class="keys"><span><i style="background:var(--ok)"></i>Открыт по ссылке</span><span><i style="background:var(--pu)"></i>Скилл</span><span><i style="background:var(--wa)"></i>Открыт без ссылки</span></div><div class="zb"><button data-z="0.8">− Уменьшить</button><button data-z="1.25">+ Увеличить</button><button data-z="0">Вся схема</button></div><div id="gw">{graph}</div><div class="mu">Номер показывает порядок первого открытия, отображаются первые 60 файлов. Размер точки соответствует примерному числу токенов. Линия означает, что в открытом ранее файле есть ссылка на следующий; сам переход является предположением. Нажмите на точку, чтобы выделить её связи, или на свободное место, чтобы снять выделение.</div></div></section>
+<section data-tab="Неоткрытые"><p class="intro">Файлы, которые не открывались ни в одной сохранённой сессии, по причинам и папкам.</p>
+<div class="card"><h2>Неоткрытые файлы: {len(dead)} из {len(files)}</h2><div class="mu">Учтены сохранённые журналы проекта: {len(logs)}. Причина определяется по ссылкам и разделам ## Load; содержание диалога не анализируется.</div></div>{dead_html}</section>
 </main><script>{js}</script></body></html>'''
 
 out = vault / 'materials' / 'reports' / f'session-{sid}.html'
