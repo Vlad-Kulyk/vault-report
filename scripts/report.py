@@ -524,15 +524,21 @@ ROUTINE = {'ScheduleWakeup': 'Отложенный запуск в этом ча
            'RemoteTrigger': 'Обращение к облачным рутинам', 'mcp__scheduled-tasks__create_scheduled_task': 'Создана рутина',
            'mcp__scheduled-tasks__update_scheduled_task': 'Изменена рутина', 'mcp__scheduled-tasks__delete_scheduled_task': 'Удалена рутина',
            'mcp__scheduled-tasks__run_scheduled_task': 'Рутина запущена вручную'}
-done = collections.Counter(ROUTINE[c[0]] for c in calls.values() if c[0] in ROUTINE)
+touched = collections.defaultdict(collections.Counter)  # routine: what this chat did with it
+for cid in order:
+    if calls[cid][0] in ROUTINE:
+        tool, inp = calls[cid][:2]
+        which = inp.get('taskId') or inp.get('trigger_id') or inp.get('id') or inp.get('cron') or inp.get('reason') or 'без названия'
+        touched[str(which)[:120]][ROUTINE[tool]] += 1
 config = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
 saved = []
 for f in sorted((config / 'scheduled-tasks').glob('*/SKILL.md')):
     about = re.search(r'(?m)^description:\s*(.+)$', f.read_text(errors='ignore')[:2000])
     saved.append((f.parent.name, about.group(1).strip().strip('"') if about else 'Без описания'))
-tiles = ''.join(f'<div class="stat"><span class="mu">{esc(a)}</span><b>{n}</b></div>' for a, n in done.items())
-body = f'<div class="stats">{tiles}</div>' if tiles else '<div class="mu">Рутины не создавались и не запускались.</div>'
-routines = f'<div class="card"><h2>В этом чате</h2>{body}</div>'
+body = ''.join(f'<div class="item"><b>{esc(name)}</b><div class="mu">'
+               + esc(', '.join(f'{a} ×{n}' if n > 1 else a for a, n in done.items())) + '</div></div>' for name, done in touched.items())
+body = body or '<div class="mu">Рутины не создавались и не запускались.</div>'
+routines = f'<div class="card"><h2>В этом чате: {len(touched)}</h2>{body}</div>'
 body = ''.join(f'<div class="item"><b>{esc(name)}</b><div class="mu">{esc(about)}</div></div>' for name, about in saved) or '<div class="mu">Сохранённых рутин нет.</div>'
 routines += f'<div class="card"><h2>Сохранены на компьютере: {len(saved)}</h2>{body}<div class="mu">Облачные рутины здесь не видны.</div></div>'
 # Connectors are logged by id; their readable name is in the instructions the app adds to the chat.
