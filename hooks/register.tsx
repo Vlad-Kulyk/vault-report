@@ -5,7 +5,7 @@ import type { Limit } from '../types'
 
 const limits = atom({ plugin: 'vault-report', key: 'limits' } as const, [])
 
-const NAMES: Record<string, string> = { five_hour: 'Day', seven_day: 'Week', spend_limit: 'Spend' }
+const NAMES: Record<string, string> = { five_hour: '5 hours', seven_day: 'Week', spend_limit: 'Spend' }
 
 // A folder counts as a vault when its root has one of the usual entry files.
 async function isVault($: EngineInterface, root: string): Promise<boolean> {

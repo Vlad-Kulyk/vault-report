@@ -12,7 +12,7 @@ The report text is in Russian.
 
 The row above the prompt:
 
-![Vault report button with Day and Week limits](docs/band.png)
+![Vault report button with 5-hour and weekly limits](docs/band.png)
 
 The report, overview tab (the data in the pictures is made up):
 
@@ -60,6 +60,8 @@ The report holds the text of your prompts. Do not commit it if that matters.
   the topic of a conversation.
 - Token counts per file are estimates from output size.
 - Reads inside Python scripts are not counted.
+- A mask that matches more than 8 files is a search over the vault and counts as nothing. `grep` on a named file is
+  shown as "only searched", not as opened.
 - The API price comes from the session log and can be missing or behind the chat. Cloud routines are not shown.
 - The API tokens, Routines and MCP tabs count the current chat only.
 - In the topic chart, rules are what loads by itself, `.claude/` and folders named `system` or `*rules*`.
